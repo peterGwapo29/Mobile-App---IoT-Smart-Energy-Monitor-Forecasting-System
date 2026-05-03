@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "households": {
+      "$houseId": {
+        ".read": "auth != null && auth.uid == $houseId",
+        ".write": "auth != null && auth.uid == $houseId"
+      }
+    }
+  }
+}

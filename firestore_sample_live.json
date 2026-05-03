@@ -1,0 +1,68 @@
+{
+  "dashGreeting": "Good morning 👋",
+  "dashTitle": "Home Energy",
+  "dashDateLine": "Saturday, May 2 · Davao Oriental",
+  "todayKwh": 4.28,
+  "todayCostPhp": 52.38,
+  "vsYesterdayLine": "↓ 12% vs yesterday",
+  "trendHeights01": [0.4, 0.6, 0.75, 0.5, 0.85, 0.65, 0.55],
+  "monthKwh": 89.4,
+  "monthCostPhp": 1094,
+  "forecast30Kwh": 112.6,
+  "forecast30CostPhp": 1378,
+  "arimaChip": "ARIMA(2,1,1)",
+  "arimaP": 2,
+  "arimaD": 1,
+  "arimaQ": 1,
+  "arimaDescription": "The model looks back at 2 days of usage, applies 1 round of differencing to remove daily trends, and corrects with 1 lag of forecast error — ideal for household consumption patterns.",
+  "connectedNodesLabel": "4 nodes connected",
+  "forecastSubtitle": "ARIMA model · 7-day outlook",
+  "forecastTitle": "Consumption Forecast",
+  "devicesSubtitle": "ESP32 smart socket nodes",
+  "appliances": [
+    {"name": "Refrigerator", "nodeLabel": "Node 1", "statusLine": "Running · Node 1", "kwhToday": 1.42, "fraction": 0.8, "colorHex": "#1d9e75", "kind": "fridge"},
+    {"name": "Air Conditioner", "nodeLabel": "Node 2", "statusLine": "Running · Node 2", "kwhToday": 1.07, "fraction": 0.6, "colorHex": "#ef9f27", "kind": "ac"},
+    {"name": "TV + Devices", "nodeLabel": "Node 3", "statusLine": "Running · Node 3", "kwhToday": 0.74, "fraction": 0.42, "colorHex": "#d85a30", "kind": "tv"},
+    {"name": "Washing Machine", "nodeLabel": "Node 4", "statusLine": "Idle · Node 4", "kwhToday": 0.21, "fraction": 0.12, "colorHex": "#cccccc", "kind": "other"}
+  ],
+  "devices": [
+    {"name": "Refrigerator", "place": "Living room", "nodeId": "Node 1", "voltage": "220V", "current": "1.4A", "powerFactor": "0.97", "active": true, "accentHex": "#1d9e75"},
+    {"name": "Air Conditioner", "place": "Bedroom", "nodeId": "Node 2", "voltage": "218V", "current": "4.8A", "powerFactor": "0.91", "active": true, "accentHex": "#ef9f27"},
+    {"name": "TV + Devices", "place": "Living room", "nodeId": "Node 3", "voltage": "219V", "current": "2.3A", "powerFactor": "0.88", "active": true, "accentHex": "#d85a30"},
+    {"name": "Washing Machine", "place": "Laundry", "nodeId": "Node 4", "voltage": "0V", "current": "0.0A", "powerFactor": "—", "active": false, "accentHex": "#888888"}
+  ],
+  "forecastBars": [
+    {"label": "Mon", "height01": 0.62, "colorHex": "#1d9e75", "opacity": 0.5},
+    {"label": "Tue", "height01": 0.71, "colorHex": "#1d9e75", "opacity": 0.6},
+    {"label": "Wed", "height01": 0.58, "colorHex": "#1d9e75", "opacity": 0.65},
+    {"label": "Thu", "height01": 0.8, "colorHex": "#ef9f27", "opacity": 0.8},
+    {"label": "Fri", "height01": 0.9, "colorHex": "#d85a30", "opacity": 1},
+    {"label": "Sat", "height01": 0.85, "colorHex": "#d85a30", "opacity": 0.8},
+    {"label": "Sun", "height01": 0.68, "colorHex": "#1d9e75", "opacity": 0.7}
+  ],
+  "forecastDays": [
+    {"day": "Monday", "kwh": 4.11, "deltaLabel": "↓ 4%", "up": false},
+    {"day": "Tuesday", "kwh": 4.68, "deltaLabel": "↑ 14%", "up": true},
+    {"day": "Wednesday", "kwh": 3.84, "deltaLabel": "↓ 18%", "up": false},
+    {"day": "Thursday", "kwh": 5.29, "deltaLabel": "↑ 38%", "up": true},
+    {"day": "Friday", "kwh": 5.94, "deltaLabel": "↑ 12%", "up": true},
+    {"day": "Saturday", "kwh": 5.61, "deltaLabel": "↓ 6%", "up": false},
+    {"day": "Sunday", "kwh": 4.49, "deltaLabel": "↓ 20%", "up": false}
+  ],
+  "alertsToday": [
+    {"title": "AC usage spike detected", "body": "Air conditioner in Bedroom exceeded daily threshold by 23%. Consider setting a timer.", "timeLine": "8:45 AM · Node 2", "accent": "coral"},
+    {"title": "Great job! Usage down 12%", "body": "Your consumption is 12% lower than yesterday. Keep it up to save ₱150+ this week.", "timeLine": "7:00 AM · Summary", "accent": "teal"}
+  ],
+  "alertsYesterday": [
+    {"title": "Refrigerator running unusually", "body": "Node 1 showed 18% higher current draw between 2–4 PM. Check door seal condition.", "timeLine": "Friday 4:12 PM · Node 1", "accent": "amber"},
+    {"title": "ARIMA forecast updated", "body": "Model retrained with 7-day sensor history. Thursday peak predicted at 5.29 kWh.", "timeLine": "Friday 12:00 AM · System", "accent": "neutral"}
+  ],
+  "profile": {
+    "initials": "PO",
+    "name": "Peter Olan-Olan",
+    "subtitle": "Household · Davao Oriental",
+    "monthlyAvgKwhPerDay": 4.21,
+    "savingsPhp": "₱214",
+    "footer": "IoT Capstone · Davao Oriental · SDG 7 & 11"
+  }
+}
