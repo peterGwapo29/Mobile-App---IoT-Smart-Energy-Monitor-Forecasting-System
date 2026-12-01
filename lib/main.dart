@@ -1,12 +1,28 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'data/local_database.dart';
+import 'data/local_device_dao.dart';
+import 'data/offline_device_repository.dart';
 import 'firebase_options.dart';
+import 'providers/device_provider.dart';
 import 'providers/household_provider.dart';
+import 'providers/admin_provisioning_provider.dart';
+import 'providers/sync_status_provider.dart';
 import 'screens/login_screen.dart';
+import 'services/admin_auth_service.dart';
 import 'services/auth_service.dart';
+import 'services/connectivity_service.dart';
+import 'services/device_provisioning_service.dart';
+import 'services/device_registry_service.dart';
 import 'services/firebase_service.dart';
+import 'services/qr_label_exporter.dart';
+import 'services/relay_control_service.dart';
+import 'services/room_service.dart';
+import 'services/sync_manager.dart';
 import 'theme/scale_theme.dart';
 
 Future<void> main() async {
@@ -26,7 +42,16 @@ Future<void> main() async {
   } catch (e, st) {
     debugPrint('Firebase not configured yet. Starting demo mode. $e\n$st');
   }
-  runApp(ScaleVisionApp(firebaseEnabled: firebaseEnabled));
+
+  final localDatabase = LocalDatabase();
+  await localDatabase.initialize();
+
+  runApp(
+    ScaleVisionApp(
+      firebaseEnabled: firebaseEnabled,
+      localDatabase: localDatabase,
+    ),
+  );
 }
 
 bool _looksLikePlaceholder(FirebaseOptions o) {
@@ -39,21 +64,103 @@ bool _looksLikePlaceholder(FirebaseOptions o) {
 }
 
 class ScaleVisionApp extends StatelessWidget {
-  const ScaleVisionApp({super.key, required this.firebaseEnabled});
+  const ScaleVisionApp({
+    super.key,
+    required this.firebaseEnabled,
+    this.localDatabase,
+  });
   final bool firebaseEnabled;
+  final LocalDatabase? localDatabase;
 
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
+        Provider(create: (_) => localDatabase ?? LocalDatabase()),
+        Provider(
+          create: (context) => LocalDeviceDao(context.read<LocalDatabase>()),
+        ),
+        Provider(
+          create: (_) => ConnectivityService(),
+          dispose: (_, service) => service.dispose(),
+        ),
         Provider(create: (_) => AuthService(firebaseEnabled: firebaseEnabled)),
         Provider(
           create: (_) => FirebaseService(firebaseEnabled: firebaseEnabled),
+        ),
+        Provider(
+          create: (_) =>
+              DeviceRegistryService(firebaseEnabled: firebaseEnabled),
+          dispose: (_, service) => service.dispose(),
+        ),
+        Provider(
+          create: (_) => RelayControlService(firebaseEnabled: firebaseEnabled),
+          dispose: (_, service) => service.dispose(),
+        ),
+        Provider(
+          create: (_) => RoomService(firebaseEnabled: firebaseEnabled),
+          dispose: (_, service) => service.dispose(),
+        ),
+        Provider(
+          create: (context) {
+            final manager = SyncManager(
+              dao: context.read<LocalDeviceDao>(),
+              connectivity: context.read<ConnectivityService>(),
+              registryService: context.read<DeviceRegistryService>(),
+              roomService: context.read<RoomService>(),
+              firebaseEnabled: firebaseEnabled,
+            );
+            unawaited(manager.initialize());
+            return manager;
+          },
+          dispose: (_, manager) => manager.dispose(),
+        ),
+        Provider(
+          create: (context) => OfflineDeviceRepository(
+            dao: context.read<LocalDeviceDao>(),
+            registryService: context.read<DeviceRegistryService>(),
+            roomService: context.read<RoomService>(),
+            connectivity: context.read<ConnectivityService>(),
+            syncManager: context.read<SyncManager>(),
+            firebaseEnabled: firebaseEnabled,
+          ),
+        ),
+        ChangeNotifierProvider(
+          create: (context) =>
+              SyncStatusProvider(syncManager: context.read<SyncManager>()),
         ),
         ChangeNotifierProvider(
           create: (context) => HouseholdProvider(
             authService: context.read<AuthService>(),
             firebaseService: context.read<FirebaseService>(),
+          ),
+        ),
+        ChangeNotifierProvider(
+          create: (context) => DeviceProvider(
+            authService: context.read<AuthService>(),
+            registryService: context.read<DeviceRegistryService>(),
+            relayService: context.read<RelayControlService>(),
+            roomService: context.read<RoomService>(),
+            repository: context.read<OfflineDeviceRepository>(),
+          ),
+        ),
+        Provider(
+          create: (_) => AdminAuthService(firebaseEnabled: firebaseEnabled),
+        ),
+        Provider(create: (_) => QrLabelExporter()),
+        Provider(
+          create: (context) => DeviceProvisioningService(
+            adminAuth: context.read<AdminAuthService>(),
+            registryService: context.read<DeviceRegistryService>(),
+            connectivity: context.read<ConnectivityService>(),
+            firebaseEnabled: firebaseEnabled,
+          ),
+        ),
+        ChangeNotifierProvider(
+          create: (context) => AdminProvisioningProvider(
+            adminAuthService: context.read<AdminAuthService>(),
+            provisioningService: context.read<DeviceProvisioningService>(),
+            labelExporter: context.read<QrLabelExporter>(),
           ),
         ),
       ],

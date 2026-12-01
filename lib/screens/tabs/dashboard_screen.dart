@@ -18,7 +18,7 @@ class DashboardScreen extends StatelessWidget {
         return Scaffold(
           appBar: AppBar(title: const Text('Home Energy')),
           body: !hasLive && !hasLegacy
-              ? const Center(child: Text('No live data yet. ESP32 should write to households/[UID]/realtime_monitoring/'))
+              ? const Center(child: Text('No live data yet. ESP32 should write to households/[UID]/sensor_data'))
               : ListView(
                   padding: const EdgeInsets.all(16),
                   children: [

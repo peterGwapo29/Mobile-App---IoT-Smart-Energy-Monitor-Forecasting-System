@@ -97,7 +97,8 @@ class FirebaseService {
       ).startWith(RealtimeMonitoring.fromMap(_demoRealtimeMonitoring));
     }
     final safeHouseId = _safeHouseId(houseId);
-    final ref = db.ref('households/$safeHouseId/realtime_monitoring');
+    // ESP32 firmware writes a flat JSON document under `sensor_data` (see Arduino sendToFirebase).
+    final ref = db.ref('households/$safeHouseId/sensor_data');
     return ref.onValue.map((event) {
       final raw = event.snapshot.value as Map?;
       return RealtimeMonitoring.fromMap(raw?.cast<dynamic, dynamic>());

@@ -1,9 +1,54 @@
 {
   "rules": {
+    "admins": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": false
+      }
+    },
+    "device_serials": {
+      ".read": "auth != null && (auth.token.admin == true || root.child('admins').child(auth.uid).val() == true)",
+      "$serial": {
+        ".write": "auth != null && (auth.token.admin == true || root.child('admins').child(auth.uid).val() == true) && !data.exists() && newData.isString()"
+      }
+    },
+    "device_secrets": {
+      "$deviceId": {
+        ".read": false,
+        ".write": "auth != null && (auth.token.admin == true || root.child('admins').child(auth.uid).val() == true) && ((!data.exists() && newData.child('claimTokenHash').isString() && newData.child('claimTokenRevoked').val() == false) || (data.exists() && newData.child('claimTokenHash').val() == data.child('claimTokenHash').val() && newData.child('claimTokenRevoked').isBoolean()))"
+      }
+    },
+    "device_registry": {
+      ".read": "auth != null && (auth.token.admin == true || root.child('admins').child(auth.uid).val() == true)",
+      "$deviceId": {
+        ".read": "auth != null && ((auth.token.admin == true || root.child('admins').child(auth.uid).val() == true) || data.child('ownerHouseId').val() == auth.uid || (data.child('claimStatus').val() == 'unclaimed' && !data.child('ownerHouseId').exists()))",
+        ".write": "auth != null && (((auth.token.admin == true || root.child('admins').child(auth.uid).val() == true) && !data.exists() && newData.child('claimStatus').val() == 'unclaimed' && !newData.child('ownerHouseId').exists() && newData.child('gangCount').isNumber() && newData.child('gangCount').val() >= 1 && newData.child('serialNumber').isString() && newData.child('deviceType').isString()) || ((auth.token.admin == true || root.child('admins').child(auth.uid).val() == true) && data.exists() && data.child('claimStatus').val() != 'revoked' && newData.child('ownerHouseId').val() == data.child('ownerHouseId').val() && newData.child('deviceType').val() == data.child('deviceType').val() && newData.child('gangCount').val() == data.child('gangCount').val() && newData.child('hardwareModel').val() == data.child('hardwareModel').val() && newData.child('serialNumber').val() == data.child('serialNumber').val() && (newData.child('claimStatus').val() == 'disabled' || newData.child('claimStatus').val() == 'revoked' || (data.child('claimStatus').val() == 'disabled' && !data.child('ownerHouseId').exists() && newData.child('claimStatus').val() == 'unclaimed'))) || (!data.child('ownerHouseId').exists() && data.child('claimStatus').val() == 'unclaimed' && newData.child('claimStatus').val() == 'claimed' && newData.child('ownerHouseId').val() == auth.uid && newData.child('claimProofHash').isString() && root.child('device_secrets').child($deviceId).child('claimTokenRevoked').val() != true && newData.child('claimProofHash').val() == root.child('device_secrets').child($deviceId).child('claimTokenHash').val() && newData.child('deviceType').val() == data.child('deviceType').val() && newData.child('gangCount').val() == data.child('gangCount').val() && newData.child('hardwareModel').val() == data.child('hardwareModel').val() && newData.child('serialNumber').val() == data.child('serialNumber').val() && newData.parent().parent().child('households').child(auth.uid).child('devices').child($deviceId).exists()) || (data.child('ownerHouseId').val() == auth.uid && newData.child('claimStatus').val() == 'unclaimed' && !newData.child('ownerHouseId').exists() && newData.child('deviceType').val() == data.child('deviceType').val() && newData.child('gangCount').val() == data.child('gangCount').val()))",
+        "claimProofHash": {
+          ".read": false
+        }
+      }
+    },
+    "device_runtime": {
+      "$deviceId": {
+        ".read": "auth != null && root.child('device_registry').child($deviceId).child('ownerHouseId').val() == auth.uid",
+        "gangs": {
+          "$gangId": {
+            "relayCmd": {
+              ".write": "auth != null && root.child('device_registry').child($deviceId).child('ownerHouseId').val() == auth.uid"
+            }
+          }
+        }
+      }
+    },
     "households": {
       "$houseId": {
         ".read": "auth != null && auth.uid == $houseId",
-        ".write": "auth != null && auth.uid == $houseId"
+        ".write": "auth != null && auth.uid == $houseId",
+        "devices": {
+          "$deviceId": {
+            ".validate": "!newData.exists() || newData.parent().parent().parent().parent().child('device_registry').child($deviceId).child('ownerHouseId').val() == auth.uid"
+          }
+        }
       }
     }
   }
