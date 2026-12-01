@@ -167,7 +167,9 @@ void main() {
           gangSpecs: twoPzemSocketGangs(),
         );
         expect(socketResult.device.deviceId, startsWith('SV-SKT2-'));
+        expect(socketResult.device.capabilities.relayControl, isFalse);
         expect(socketResult.device.capabilities.electricityMonitoring, isTrue);
+        expect(socketResult.device.gangSpecs['gang_1']?.hasRelay, isFalse);
         expect(
           socketResult.device.gangSpecs['gang_1']?.sensorType,
           GangSensorType.pzem004t,

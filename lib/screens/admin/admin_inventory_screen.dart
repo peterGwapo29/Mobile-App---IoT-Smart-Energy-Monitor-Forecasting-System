@@ -5,9 +5,13 @@ import 'package:provider/provider.dart';
 
 import '../../models/physical_device_model.dart';
 import '../../providers/admin_provisioning_provider.dart';
+import '../../services/device_provisioning_service.dart';
+import '../login_screen.dart';
 import 'admin_create_device_screen.dart';
 import 'admin_device_detail_screen.dart';
+import 'admin_edit_device_screen.dart';
 import 'admin_guard.dart';
+import 'admin_qr_label_screen.dart';
 
 /// Administrative device inventory screen for searching, filtering, creating,
 /// and inspecting provisioned ScaleVision hardware.
@@ -51,6 +55,55 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
     }
   }
 
+  Future<void> _confirmAndDelete(
+    BuildContext context,
+    AdminProvisioningProvider admin,
+    PhysicalDevice device,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Delete Unclaimed Device'),
+        content: Text(
+          'Delete ${device.deviceId} (${device.serialNumber}) and invalidate its QR claim credential? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await admin.deleteDevice(device);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${device.deviceId} deleted and QR credential revoked.',
+          ),
+        ),
+      );
+    } on DeviceProvisioningException catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Failed to delete device.')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return AdminGuard(
@@ -65,6 +118,19 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
                   tooltip: 'Refresh inventory',
                   icon: const Icon(Icons.refresh),
                   onPressed: admin.isLoading ? null : admin.loadInventory,
+                ),
+                IconButton(
+                  tooltip: 'Logout admin',
+                  icon: const Icon(Icons.logout),
+                  onPressed: () async {
+                    final navigator = Navigator.of(context);
+                    await admin.logoutAdmin();
+                    if (!context.mounted) return;
+                    navigator.pushAndRemoveUntil(
+                      MaterialPageRoute(builder: (_) => const LoginScreen()),
+                      (_) => false,
+                    );
+                  },
                 ),
               ],
             ),
@@ -82,6 +148,52 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
             body: SafeArea(
               child: Column(
                 children: [
+                  if (admin.isDebugMockSession || !admin.isPersistingToFirebase)
+                    Container(
+                      width: double.infinity,
+                      color: Colors.amber.shade100,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.bug_report_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Local Debug Mode (Offline Only) — Not saved to Firebase RTDB; cannot be scanned by live household accounts.',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Container(
+                      width: double.infinity,
+                      color: Colors.green.shade50,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.cloud_done_outlined,
+                            size: 18,
+                            color: Colors.green.shade700,
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Live Firebase Registry Connected — Devices persist to Firebase RTDB.',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                     child: TextField(
@@ -183,28 +295,119 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
                             itemCount: filtered.length,
                             itemBuilder: (context, i) {
                               final d = filtered[i];
+                              final canDelete =
+                                  d.claimStatus != DeviceClaimStatus.claimed &&
+                                  (d.ownerHouseId == null ||
+                                      d.ownerHouseId!.isEmpty);
+                              final canEdit =
+                                  d.claimStatus != DeviceClaimStatus.revoked;
                               return Card(
-                                child: ListTile(
-                                  title: Text(d.deviceId),
-                                  subtitle: Text(
-                                    '${d.hardwareModel} · S/N: ${d.serialNumber} · ${d.gangCount}G',
-                                  ),
-                                  trailing: Chip(
-                                    label: Text(d.claimStatus.displayLabel),
-                                    backgroundColor: _statusColor(
-                                      d.claimStatus,
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                  onTap: () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) => AdminDeviceDetailScreen(
-                                          deviceId: d.deviceId,
+                                key: ValueKey(
+                                  'admin_device_card_${d.deviceId}',
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Column(
+                                    children: [
+                                      ListTile(
+                                        title: Text(d.deviceId),
+                                        subtitle: Text(
+                                          '${d.deviceType.displayLabel} · ${d.hardwareModel}\nS/N: ${d.serialNumber} · ${d.gangCount} Gang${d.gangCount == 1 ? '' : 's'}',
+                                        ),
+                                        isThreeLine: true,
+                                        trailing: Chip(
+                                          label: Text(
+                                            d.claimStatus.displayLabel,
+                                          ),
+                                          backgroundColor: _statusColor(
+                                            d.claimStatus,
+                                          ),
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        onTap: () {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  AdminDeviceDetailScreen(
+                                                    deviceId: d.deviceId,
+                                                  ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            TextButton.icon(
+                                              onPressed: () {
+                                                Navigator.of(context).push(
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        AdminQrLabelScreen(
+                                                          result: admin
+                                                              .sessionQrFor(
+                                                                d.deviceId,
+                                                              ),
+                                                          device: d,
+                                                        ),
+                                                  ),
+                                                );
+                                              },
+                                              icon: const Icon(
+                                                Icons.qr_code_2,
+                                                size: 18,
+                                              ),
+                                              label: const Text('View QR'),
+                                            ),
+                                            TextButton.icon(
+                                              onPressed: canEdit
+                                                  ? () {
+                                                      Navigator.of(
+                                                        context,
+                                                      ).push(
+                                                        MaterialPageRoute(
+                                                          builder: (_) =>
+                                                              AdminEditDeviceScreen(
+                                                                deviceId:
+                                                                    d.deviceId,
+                                                              ),
+                                                        ),
+                                                      );
+                                                    }
+                                                  : null,
+                                              icon: const Icon(
+                                                Icons.edit_outlined,
+                                                size: 18,
+                                              ),
+                                              label: const Text('Edit'),
+                                            ),
+                                            const Spacer(),
+                                            IconButton(
+                                              tooltip: canDelete
+                                                  ? 'Delete unclaimed device'
+                                                  : 'Claimed devices cannot be deleted',
+                                              icon: Icon(
+                                                Icons.delete_outline,
+                                                color: canDelete
+                                                    ? Colors.red.shade700
+                                                    : Colors.grey.shade400,
+                                              ),
+                                              onPressed: canDelete
+                                                  ? () => _confirmAndDelete(
+                                                      context,
+                                                      admin,
+                                                      d,
+                                                    )
+                                                  : null,
+                                            ),
+                                          ],
                                         ),
                                       ),
-                                    );
-                                  },
+                                    ],
+                                  ),
                                 ),
                               );
                             },

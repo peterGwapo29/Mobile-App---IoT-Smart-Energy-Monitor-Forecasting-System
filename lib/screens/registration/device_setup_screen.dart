@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../models/gang_model.dart';
 import '../../models/physical_device_model.dart';
 import '../../providers/device_provider.dart';
+import '../../services/device_capability_resolver.dart';
 import '../../services/device_registry_service.dart';
 import 'registration_result_screen.dart';
 
@@ -34,15 +35,21 @@ class _DeviceSetupScreenState extends State<DeviceSetupScreen> {
   late final Map<String, TextEditingController> _gangControllers;
 
   String? _selectedRoomId;
+  late bool _voiceCommandsEnabled;
   bool _submitting = false;
   String? _submitError;
 
   @override
   void initState() {
     super.initState();
-    final defaultName = widget.device.hardwareModel.trim().isNotEmpty
-        ? widget.device.hardwareModel.trim()
-        : widget.device.deviceType.displayLabel;
+    _voiceCommandsEnabled =
+        widget.device.deviceType == ScaleDeviceType.switchDevice;
+    final title = widget.device.inventoryLabel?.trim() ?? '';
+    final defaultName = title.isNotEmpty
+        ? title
+        : (widget.device.hardwareModel.trim().isNotEmpty
+              ? widget.device.hardwareModel.trim()
+              : widget.device.deviceType.displayLabel);
     _deviceNameController = TextEditingController(text: defaultName);
     _gangControllers = <String, TextEditingController>{
       for (final spec in widget.device.orderedGangSpecs)
@@ -130,6 +137,9 @@ class _DeviceSetupScreenState extends State<DeviceSetupScreen> {
         roomId: _selectedRoomId,
         gangs: gangs,
         claimTokenHash: widget.claimTokenHash,
+        voiceCommandsEnabled:
+            widget.device.deviceType == ScaleDeviceType.switchDevice &&
+            _voiceCommandsEnabled,
       );
 
       if (!mounted) return;
@@ -172,7 +182,9 @@ class _DeviceSetupScreenState extends State<DeviceSetupScreen> {
   }
 
   List<String> _capabilityLabels() {
-    final c = widget.device.capabilities;
+    final c = DeviceCapabilityResolver.resolveCapabilities(
+      widget.device.deviceType,
+    );
     final labels = <String>[];
     if (c.relayControl) labels.add('Relay Control');
     if (c.electricityMonitoring) labels.add('Energy Monitoring');
@@ -325,11 +337,22 @@ class _DeviceSetupScreenState extends State<DeviceSetupScreen> {
                 ),
                 const SizedBox(height: 10),
                 ...specs.map((spec) {
+                  final hasRelay =
+                      DeviceCapabilityResolver.supportsRelayControl(
+                        widget.device.deviceType,
+                        gangHasRelay: spec.hasRelay,
+                      );
+                  final hasMonitoring =
+                      DeviceCapabilityResolver.supportsEnergyMonitoring(
+                        widget.device.deviceType,
+                        gangHasMonitoring: spec.hasMonitoring,
+                      );
+                  final sensorUid = spec.monitoringSerialNumber?.trim();
                   final hardwareInfo = <String>[
-                    if (spec.hasRelay) 'Relay',
-                    if (spec.hasMonitoring) 'Monitoring',
-                    if (spec.sensorType != GangSensorType.none)
-                      spec.sensorType.wireValue.toUpperCase(),
+                    if (hasRelay) 'Relay',
+                    if (hasMonitoring) 'Monitoring',
+                    if (sensorUid != null && sensorUid.isNotEmpty)
+                      'Sensor UID: $sensorUid',
                   ].join(' · ');
 
                   return Card(
@@ -363,6 +386,33 @@ class _DeviceSetupScreenState extends State<DeviceSetupScreen> {
                     ),
                   );
                 }),
+                if (widget.device.deviceType ==
+                    ScaleDeviceType.switchDevice) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Voice Commands',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  Card(
+                    key: const ValueKey('setup_voice_commands_card'),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    child: SwitchListTile(
+                      key: const ValueKey('setup_voice_commands_toggle'),
+                      title: const Text('Enable Voice Commands'),
+                      subtitle: Text(
+                        _voiceCommandsEnabled
+                            ? 'Control your switch lights using voice commands. Your gang names will automatically be used to identify the correct light.'
+                            : 'Voice commands are disabled for this switch. You can enable them later in device settings.',
+                      ),
+                      value: _voiceCommandsEnabled,
+                      onChanged: _submitting
+                          ? null
+                          : (val) =>
+                                setState(() => _voiceCommandsEnabled = val),
+                    ),
+                  ),
+                ],
                 if (_submitError != null) ...[
                   const SizedBox(height: 8),
                   Container(

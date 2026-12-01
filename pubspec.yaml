@@ -52,6 +52,7 @@ dependencies:
   mobile_scanner: ^6.0.10
   crypto: ^3.0.7
   qr_flutter: ^4.1.0
+  speech_to_text: ^7.5.0
 
 dev_dependencies:
   flutter_test:

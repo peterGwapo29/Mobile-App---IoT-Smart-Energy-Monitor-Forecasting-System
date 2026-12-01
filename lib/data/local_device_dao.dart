@@ -9,6 +9,7 @@ import '../models/pending_registration_model.dart';
 import '../models/physical_device_model.dart';
 import '../models/room_model.dart';
 import '../models/sync_queue_item.dart';
+import '../models/voice_command_models.dart';
 import 'local_database.dart';
 
 /// Transactional SQLite Data Access Object mapping relational tables to
@@ -44,14 +45,15 @@ class LocalDeviceDao {
         '''
         INSERT INTO devices (
           device_id, serial_number, device_type, model, hardware_version,
-          gang_count, claim_status, owner_house_id, claimed_at,
+          inventory_label, gang_count, claim_status, owner_house_id, claimed_at,
           capabilities_json, created_at, updated_at, synced_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(device_id) DO UPDATE SET
           serial_number = excluded.serial_number,
           device_type = excluded.device_type,
           model = excluded.model,
           hardware_version = excluded.hardware_version,
+          inventory_label = COALESCE(excluded.inventory_label, devices.inventory_label),
           gang_count = excluded.gang_count,
           claim_status = excluded.claim_status,
           owner_house_id = excluded.owner_house_id,
@@ -70,6 +72,7 @@ class LocalDeviceDao {
           device.deviceType.wireValue,
           device.hardwareModel,
           device.hardwareVersion,
+          device.inventoryLabel,
           device.gangCount,
           device.claimStatus.wireValue,
           device.ownerHouseId,
@@ -86,13 +89,18 @@ class LocalDeviceDao {
           '''
           INSERT INTO gangs (
             gang_id, device_id, gang_index, label, sensor_type, sensor_channel,
-            has_relay, has_monitoring, has_voltage, has_current, has_power,
-            has_energy, has_power_factor, has_frequency, updated_at, synced_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            monitoring_serial_number, has_relay, has_monitoring, has_voltage,
+            has_current, has_power, has_energy, has_power_factor, has_frequency,
+            updated_at, synced_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(device_id, gang_id) DO UPDATE SET
             gang_index = excluded.gang_index,
             sensor_type = excluded.sensor_type,
             sensor_channel = excluded.sensor_channel,
+            monitoring_serial_number = COALESCE(
+              excluded.monitoring_serial_number,
+              gangs.monitoring_serial_number
+            ),
             has_relay = excluded.has_relay,
             has_monitoring = excluded.has_monitoring,
             has_voltage = excluded.has_voltage,
@@ -108,9 +116,12 @@ class LocalDeviceDao {
             spec.gangId,
             device.deviceId,
             spec.gangNumber,
-            'Gang ${spec.gangNumber}',
+            (spec.gangName != null && spec.gangName!.trim().isNotEmpty)
+                ? spec.gangName!.trim()
+                : 'Gang ${spec.gangNumber}',
             spec.sensorType.wireValue,
             spec.sensorChannel,
+            spec.monitoringSerialNumber,
             spec.hasRelay ? 1 : 0,
             spec.hasMonitoring ? 1 : 0,
             (spec.hasMonitoring && caps.voltageMonitoring) ? 1 : 0,
@@ -249,15 +260,16 @@ class LocalDeviceDao {
         '''
         INSERT INTO household_devices (
           device_id, household_id, display_name, room_id, linked_at,
-          updated_at, synced_at, data_source
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          updated_at, synced_at, data_source, voice_commands_enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(household_id, device_id) DO UPDATE SET
           display_name = excluded.display_name,
           room_id = excluded.room_id,
           linked_at = excluded.linked_at,
           updated_at = excluded.updated_at,
           synced_at = COALESCE(excluded.synced_at, household_devices.synced_at),
-          data_source = excluded.data_source
+          data_source = excluded.data_source,
+          voice_commands_enabled = excluded.voice_commands_enabled
         ''',
         <Object?>[
           assignment.deviceId,
@@ -268,6 +280,7 @@ class LocalDeviceDao {
           now,
           syncedAt,
           dataSource,
+          assignment.voiceCommandsEnabled ? 1 : 0,
         ],
       );
 
@@ -440,6 +453,8 @@ class LocalDeviceDao {
         customName: (hdRow['display_name'] ?? deviceId).toString(),
         roomId: hdRow['room_id']?.toString(),
         registeredAt: ((hdRow['linked_at'] as num?) ?? 0).toInt(),
+        voiceCommandsEnabled:
+            ((hdRow['voice_commands_enabled'] as num?)?.toInt() ?? 0) == 1,
         gangs: gangConfigs,
       );
 
@@ -829,6 +844,7 @@ class LocalDeviceDao {
         hasMonitoring: ((gRow['has_monitoring'] as num?)?.toInt() ?? 0) == 1,
         sensorType: GangSensorType.fromString(gRow['sensor_type']?.toString()),
         sensorChannel: gRow['sensor_channel']?.toString(),
+        monitoringSerialNumber: gRow['monitoring_serial_number']?.toString(),
       );
     }
 
@@ -845,6 +861,7 @@ class LocalDeviceDao {
       ownerHouseId: row['owner_house_id']?.toString(),
       claimedAt: (row['claimed_at'] as num?)?.toInt(),
       createdAt: (row['created_at'] as num?)?.toInt(),
+      inventoryLabel: row['inventory_label']?.toString(),
       capabilities: caps,
       gangSpecs: specs,
     );
@@ -955,5 +972,115 @@ class LocalDeviceDao {
       where: 'household_id = ? AND device_id = ?',
       whereArgs: <Object?>[householdId, deviceId],
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Offline Relay Command Persistence Helpers (Reuses `gangs` & `sync_queue`)
+  // ---------------------------------------------------------------------------
+
+  Future<void> updateLocalGangRelayCmd({
+    required String deviceId,
+    required String gangId,
+    required bool relayCmd,
+    required int updatedAt,
+  }) async {
+    final db = _db;
+    if (db == null) return;
+    await db.update(
+      'gangs',
+      <String, Object?>{'relay_cmd': relayCmd ? 1 : 0, 'updated_at': updatedAt},
+      where: 'device_id = ? AND gang_id = ?',
+      whereArgs: <Object?>[deviceId, gangId],
+    );
+  }
+
+  Future<List<SyncQueueItem>> getPendingRelayCommands(
+    String householdId,
+  ) async {
+    final db = _db;
+    if (db == null) return <SyncQueueItem>[];
+    final rows = await db.query(
+      'sync_queue',
+      where: 'household_id = ? AND entity_type = ? AND status IN (?, ?, ?)',
+      whereArgs: <Object?>[
+        householdId,
+        'relay_command',
+        SyncOperationStatus.pending.wireValue,
+        SyncOperationStatus.inProgress.wireValue,
+        SyncOperationStatus.failed.wireValue,
+      ],
+      orderBy: 'created_at ASC, id ASC',
+    );
+    return rows.map(SyncQueueItem.fromDbMap).toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Voice Command History & Control Logs
+  // ---------------------------------------------------------------------------
+
+  Future<int?> insertVoiceCommandLog(VoiceCommandLogEntry entry) async {
+    final db = _db;
+    if (db == null) return null;
+    try {
+      return await db.insert('voice_command_logs', entry.toDbMap());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<VoiceCommandLogEntry>> getVoiceCommandLogs(
+    String userId, {
+    String? deviceId,
+    int limit = 50,
+  }) async {
+    final db = _db;
+    if (db == null) return <VoiceCommandLogEntry>[];
+    final rows = await db.query(
+      'voice_command_logs',
+      where: deviceId != null ? 'user_id = ? AND device_id = ?' : 'user_id = ?',
+      whereArgs: deviceId != null
+          ? <Object?>[userId, deviceId]
+          : <Object?>[userId],
+      orderBy: 'created_at DESC, id DESC',
+      limit: limit,
+    );
+    return rows.map(VoiceCommandLogEntry.fromDbMap).toList();
+  }
+
+  Future<int?> insertControlLog(ControlLogEntry entry) async {
+    final db = _db;
+    if (db == null) return null;
+    try {
+      return await db.insert('control_logs', entry.toDbMap());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<ControlLogEntry>> getControlLogs({
+    String? userId,
+    String? deviceId,
+    int limit = 50,
+  }) async {
+    final db = _db;
+    if (db == null) return <ControlLogEntry>[];
+    final whereParts = <String>[];
+    final whereArgs = <Object?>[];
+    if (userId != null) {
+      whereParts.add('user_id = ?');
+      whereArgs.add(userId);
+    }
+    if (deviceId != null) {
+      whereParts.add('device_id = ?');
+      whereArgs.add(deviceId);
+    }
+    final rows = await db.query(
+      'control_logs',
+      where: whereParts.isEmpty ? null : whereParts.join(' AND '),
+      whereArgs: whereArgs.isEmpty ? null : whereArgs,
+      orderBy: 'executed_at DESC, id DESC',
+      limit: limit,
+    );
+    return rows.map(ControlLogEntry.fromDbMap).toList();
   }
 }

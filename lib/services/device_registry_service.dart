@@ -1,12 +1,15 @@
 import 'dart:async';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:flutter/foundation.dart';
 
 import '../models/device_capabilities_model.dart';
 import '../models/gang_model.dart';
 import '../models/household_device_model.dart';
 import '../models/physical_device_model.dart';
+import '../models/voice_command_models.dart';
 import 'claim_token_hasher.dart';
 
 enum DeviceRegistrationErrorCode {
@@ -46,8 +49,18 @@ class DeviceRegistryService {
     fetchPhysicalDeviceOverride,
     Future<void> Function(Map<String, Object?> updates)?
     atomicMultiPathUpdateOverride,
+    Future<Object?> Function(String path)? readGetOverride,
+    Future<Object?> Function(String path)? readOnceOverride,
+    bool Function()? isAuthenticatedOverride,
+    String? Function()? currentUidOverride,
+    void Function(String message)? logOverride,
   }) : _fetchPhysicalDeviceOverride = fetchPhysicalDeviceOverride,
-       _atomicMultiPathUpdateOverride = atomicMultiPathUpdateOverride {
+       _atomicMultiPathUpdateOverride = atomicMultiPathUpdateOverride,
+       _readGetOverride = readGetOverride,
+       _readOnceOverride = readOnceOverride,
+       _isAuthenticatedOverride = isAuthenticatedOverride,
+       _currentUidOverride = currentUidOverride,
+       _logOverride = logOverride {
     if (!firebaseEnabled) {
       _seedDemoData();
     }
@@ -58,8 +71,40 @@ class DeviceRegistryService {
   _fetchPhysicalDeviceOverride;
   final Future<void> Function(Map<String, Object?> updates)?
   _atomicMultiPathUpdateOverride;
+  final Future<Object?> Function(String path)? _readGetOverride;
+  final Future<Object?> Function(String path)? _readOnceOverride;
+  final bool Function()? _isAuthenticatedOverride;
+  final String? Function()? _currentUidOverride;
+  final void Function(String message)? _logOverride;
 
-  FirebaseDatabase get _db => FirebaseDatabase.instance;
+  FirebaseDatabase get _db {
+    try {
+      final app = Firebase.app();
+      final url = app.options.databaseURL;
+      if (url != null && url.isNotEmpty) {
+        return FirebaseDatabase.instanceFor(app: app, databaseURL: url);
+      }
+    } catch (_) {
+      // Fallback to default instance below.
+    }
+    return FirebaseDatabase.instance;
+  }
+
+  Future<void> _ensureDbOnline() async {
+    try {
+      await _db.goOnline();
+    } catch (_) {
+      // Ignore if unsupported in unit tests.
+    }
+  }
+
+  void _log(String message) {
+    if (_logOverride != null) {
+      _logOverride(message);
+    } else if (kDebugMode) {
+      debugPrint(message);
+    }
+  }
 
   // Demo-mode in-memory backing stores.
   final Map<String, PhysicalDevice> _demoRegistry = <String, PhysicalDevice>{};
@@ -100,6 +145,9 @@ class DeviceRegistryService {
     _demoUpdates.add(null);
   }
 
+  bool isDemoTokenRevoked(String deviceId) =>
+      _demoRevokedTokens[deviceId] == true;
+
   void updateDemoProvisionedDevice(
     PhysicalDevice updated, {
     bool? revokeToken,
@@ -108,6 +156,30 @@ class DeviceRegistryService {
     if (revokeToken != null) {
       _demoRevokedTokens[updated.deviceId] = revokeToken;
     }
+    _demoUpdates.add(null);
+  }
+
+  void updateDemoDeviceMetadata({
+    required PhysicalDevice updated,
+    required String oldNormalizedSerial,
+    required String newNormalizedSerial,
+  }) {
+    _demoRegistry[updated.deviceId] = updated;
+    if (oldNormalizedSerial != newNormalizedSerial) {
+      _demoSerialToDeviceId.remove(oldNormalizedSerial);
+      _demoSerialToDeviceId[newNormalizedSerial] = updated.deviceId;
+    }
+    _demoUpdates.add(null);
+  }
+
+  void deleteDemoUnclaimedDevice({
+    required String deviceId,
+    required String normalizedSerial,
+  }) {
+    _demoRegistry.remove(deviceId);
+    _demoRuntime.remove(deviceId);
+    _demoSerialToDeviceId.remove(normalizedSerial);
+    _demoRevokedTokens[deviceId] = true;
     _demoUpdates.add(null);
   }
 
@@ -152,7 +224,7 @@ class DeviceRegistryService {
       gangCount: 2,
       claimStatus: DeviceClaimStatus.unclaimed,
       capabilities: DeviceCapabilities(
-        relayControl: true,
+        relayControl: false,
         electricityMonitoring: true,
         voltageMonitoring: true,
         currentMonitoring: true,
@@ -165,18 +237,20 @@ class DeviceRegistryService {
         'gang_1': GangSpec(
           gangId: 'gang_1',
           gangNumber: 1,
-          hasRelay: true,
+          hasRelay: false,
           hasMonitoring: true,
           sensorType: GangSensorType.pzem004t,
           sensorChannel: 'pzem_1',
+          monitoringSerialNumber: 'PZEM-DEMO-01',
         ),
         'gang_2': GangSpec(
           gangId: 'gang_2',
           gangNumber: 2,
-          hasRelay: true,
+          hasRelay: false,
           hasMonitoring: true,
           sensorType: GangSensorType.pzem004t,
           sensorChannel: 'pzem_2',
+          monitoringSerialNumber: 'PZEM-DEMO-02',
         ),
       },
     );
@@ -358,12 +432,78 @@ class DeviceRegistryService {
       return device;
     }
 
+    final path = 'device_registry/$cleanId';
+    final hasReadOverrides =
+        _readGetOverride != null || _readOnceOverride != null;
+
+    if (!hasReadOverrides) {
+      try {
+        if (Firebase.apps.isEmpty) {
+          _log(
+            '[DeviceRegistry] lookup aborted path=$path reason=no_firebase_app',
+          );
+          throw const DeviceRegistrationException(
+            DeviceRegistrationErrorCode.networkError,
+            'Firebase is not initialized. Restart the app and try again.',
+          );
+        }
+      } catch (e) {
+        if (e is DeviceRegistrationException) rethrow;
+        _log(
+          '[DeviceRegistry] lookup aborted path=$path type=${e.runtimeType}',
+        );
+        throw const DeviceRegistrationException(
+          DeviceRegistrationErrorCode.networkError,
+          'Firebase is not initialized. Restart the app and try again.',
+        );
+      }
+    }
+
+    var isAuthenticated = false;
+    String safeUid = 'none';
     try {
-      final snap = await _db
-          .ref('device_registry/$cleanId')
-          .get()
-          .timeout(const Duration(seconds: 12));
-      if (!snap.exists || snap.value is! Map) {
+      final overrideUid = _currentUidOverride?.call();
+      if (overrideUid != null && overrideUid.isNotEmpty) {
+        safeUid = overrideUid;
+      } else if (_isAuthenticatedOverride == null) {
+        safeUid = FirebaseAuth.instance.currentUser?.uid ?? 'none';
+      }
+      isAuthenticated = _isAuthenticatedOverride != null
+          ? _isAuthenticatedOverride()
+          : FirebaseAuth.instance.currentUser != null;
+    } catch (_) {
+      isAuthenticated = false;
+      safeUid = 'none';
+    }
+
+    String dbUrl = 'configured';
+    if (!hasReadOverrides) {
+      try {
+        dbUrl = Firebase.app().options.databaseURL ?? 'unset';
+      } catch (_) {
+        dbUrl = 'unavailable';
+      }
+    }
+    _log(
+      '[DeviceRegistry] operation=fetchPhysicalDevice lookup start path=$path deviceId=$cleanId uid=$safeUid authenticated=$isAuthenticated dbUrl=$dbUrl',
+    );
+
+    if (!isAuthenticated) {
+      _log(
+        '[DeviceRegistry] operation=fetchPhysicalDevice lookup failed path=$path deviceId=$cleanId uid=$safeUid readSucceeded=false recordReturned=false code=unauthenticated',
+      );
+      throw const DeviceRegistrationException(
+        DeviceRegistrationErrorCode.unauthorized,
+        'Authentication required. Please sign in to register a device.',
+      );
+    }
+
+    try {
+      final raw = await _readDeviceRegistryRaw(path);
+      if (raw == null || raw is! Map) {
+        _log(
+          '[DeviceRegistry] operation=fetchPhysicalDevice lookup notFound path=$path deviceId=$cleanId uid=$safeUid readSucceeded=true recordReturned=false',
+        );
         throw const DeviceRegistrationException(
           DeviceRegistrationErrorCode.notFound,
           'Device not found in ScaleVision registry.',
@@ -371,39 +511,145 @@ class DeviceRegistryService {
       }
       final device = PhysicalDevice.fromMap(
         cleanId,
-        (snap.value as Map).cast<dynamic, dynamic>(),
+        raw.cast<dynamic, dynamic>(),
       );
       if (!device.hasValidMetadata) {
+        _log(
+          '[DeviceRegistry] operation=fetchPhysicalDevice lookup invalidMetadata path=$path deviceId=$cleanId uid=$safeUid readSucceeded=true recordReturned=true',
+        );
         throw const DeviceRegistrationException(
           DeviceRegistrationErrorCode.invalidMetadata,
           'Device metadata is incomplete or invalid.',
         );
       }
+      _log(
+        '[DeviceRegistry] operation=fetchPhysicalDevice lookup success path=$path deviceId=$cleanId uid=$safeUid readSucceeded=true recordReturned=true status=${device.claimStatus.wireValue}',
+      );
       return device;
-    } on DeviceRegistrationException {
-      rethrow;
-    } on TimeoutException {
-      throw const DeviceRegistrationException(
-        DeviceRegistrationErrorCode.timeout,
-        'Connection timed out while checking device registry.',
-      );
-    } on FirebaseException catch (e) {
-      if (e.code.toLowerCase() == 'permission-denied') {
-        throw const DeviceRegistrationException(
-          DeviceRegistrationErrorCode.alreadyClaimedByOther,
-          'This device is already registered to another household or unavailable.',
-        );
+    } catch (e) {
+      throw _mapFetchException(e, path, deviceId: cleanId, uid: safeUid);
+    }
+  }
+
+  Future<Object?> _readDeviceRegistryRaw(String path) async {
+    if (_readGetOverride == null) {
+      await _ensureDbOnline();
+    }
+    try {
+      if (_readGetOverride != null) {
+        return await _readGetOverride(
+          path,
+        ).timeout(const Duration(seconds: 10));
       }
-      throw const DeviceRegistrationException(
-        DeviceRegistrationErrorCode.networkError,
-        'Unable to reach Firebase device registry. Please try again.',
+      final snap = await _db
+          .ref(path)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      return snap.exists ? snap.value : null;
+    } catch (e) {
+      if (_isPermissionError(e) || _isUnauthenticatedError(e)) {
+        rethrow;
+      }
+      final code = e is FirebaseException ? e.code : e.runtimeType.toString();
+      _log(
+        '[DeviceRegistry] .get() failed path=$path type=${e.runtimeType} code=$code -> falling back to .once()',
       );
-    } catch (_) {
-      throw const DeviceRegistrationException(
-        DeviceRegistrationErrorCode.networkError,
-        'Failed to fetch device metadata. Check your connection.',
+      if (_readOnceOverride != null) {
+        return await _readOnceOverride(
+          path,
+        ).timeout(const Duration(seconds: 10));
+      }
+      if (_readGetOverride != null && _readOnceOverride == null) {
+        rethrow;
+      }
+      final event = await _db
+          .ref(path)
+          .once()
+          .timeout(const Duration(seconds: 10));
+      return event.snapshot.exists ? event.snapshot.value : null;
+    }
+  }
+
+  bool _isPermissionError(Object error) {
+    final code = error is FirebaseException ? error.code.toLowerCase() : '';
+    final msg = error.toString().toLowerCase();
+    return code == 'permission-denied' ||
+        code == 'permission_denied' ||
+        msg.contains('permission-denied') ||
+        msg.contains('permission_denied') ||
+        msg.contains('permission denied') ||
+        msg.contains('does not have permission');
+  }
+
+  bool _isUnauthenticatedError(Object error) {
+    final code = error is FirebaseException ? error.code.toLowerCase() : '';
+    final msg = error.toString().toLowerCase();
+    return code == 'unauthenticated' || msg.contains('unauthenticated');
+  }
+
+  bool _isConnectivityError(Object error) {
+    final code = error is FirebaseException ? error.code.toLowerCase() : '';
+    final msg = error.toString().toLowerCase();
+    return code == 'network-error' ||
+        code == 'unavailable' ||
+        code == 'disconnected' ||
+        code == 'offline' ||
+        msg.contains('client is offline') ||
+        msg.contains('network') ||
+        msg.contains('disconnected') ||
+        msg.contains('unavailable');
+  }
+
+  DeviceRegistrationException _mapFetchException(
+    Object error,
+    String path, {
+    String? deviceId,
+    String? uid,
+  }) {
+    if (error is DeviceRegistrationException) {
+      return error;
+    }
+    final code = error is FirebaseException ? error.code : 'none';
+    _log(
+      '[DeviceRegistry] operation=fetchPhysicalDevice lookup failed path=$path deviceId=${deviceId ?? ''} uid=${uid ?? 'none'} readSucceeded=false recordReturned=false type=${error.runtimeType} code=$code msg=${_sanitizeError(error)}',
+    );
+
+    if (error is TimeoutException) {
+      return const DeviceRegistrationException(
+        DeviceRegistrationErrorCode.timeout,
+        'Connection timed out while checking Firebase device registry. Please try again.',
       );
     }
+    if (_isPermissionError(error)) {
+      return const DeviceRegistrationException(
+        DeviceRegistrationErrorCode.permissionDenied,
+        'Access denied by Firebase device registry. Confirm this device was provisioned in live Firebase (not local debug mode), is still unclaimed, and your account is signed in.',
+      );
+    }
+    if (_isUnauthenticatedError(error)) {
+      return const DeviceRegistrationException(
+        DeviceRegistrationErrorCode.unauthorized,
+        'Authentication required. Please sign in again and retry.',
+      );
+    }
+    if (_isConnectivityError(error)) {
+      return const DeviceRegistrationException(
+        DeviceRegistrationErrorCode.networkError,
+        'Cannot reach Firebase device registry. Check your internet connection and try again.',
+      );
+    }
+    if (error is FirebaseException) {
+      return DeviceRegistrationException(
+        DeviceRegistrationErrorCode.networkError,
+        kDebugMode
+            ? 'Unable to reach Firebase device registry (${error.code}). Please try again.'
+            : 'Unable to reach Firebase device registry. Please try again.',
+      );
+    }
+    return const DeviceRegistrationException(
+      DeviceRegistrationErrorCode.networkError,
+      'Unexpected error while checking the Firebase device registry. Please try again.',
+    );
   }
 
   /// Validates whether [device] can be claimed by [houseId].
@@ -613,7 +859,8 @@ class DeviceRegistryService {
   }
 
   String _sanitizeError(Object error) {
-    final raw = error.toString();
+    var raw = error.toString();
+    raw = raw.replaceAll(RegExp(r'([?&]t=)[^&\s]+'), r'$1[REDACTED]');
     if (raw.length > 120) return '${raw.substring(0, 120)}...';
     return raw;
   }
@@ -763,6 +1010,30 @@ class DeviceRegistryService {
       onCancel: () => sub?.cancel(),
     );
     return out.stream;
+  }
+
+  Future<void> recordVoiceCommandLog(
+    String houseId,
+    VoiceCommandLogEntry entry,
+  ) async {
+    if (!firebaseEnabled) return;
+    final safeHouseId = _safeKey(houseId);
+    final key = entry.id?.toString() ?? entry.createdAt.toString();
+    await _db
+        .ref('households/$safeHouseId/voice_command_logs/$key')
+        .set(entry.toRtdbMap())
+        .timeout(const Duration(seconds: 6));
+  }
+
+  Future<void> recordControlLog(String houseId, ControlLogEntry entry) async {
+    if (!firebaseEnabled) return;
+    final safeHouseId = _safeKey(houseId);
+    final key =
+        entry.id?.toString() ?? '${entry.executedAt}_${entry.outletGangId}';
+    await _db
+        .ref('households/$safeHouseId/control_logs/$key')
+        .set(entry.toRtdbMap())
+        .timeout(const Duration(seconds: 6));
   }
 
   void dispose() {

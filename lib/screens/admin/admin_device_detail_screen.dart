@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../models/physical_device_model.dart';
 import '../../providers/admin_provisioning_provider.dart';
+import '../../services/device_capability_resolver.dart';
 import '../../services/device_provisioning_service.dart';
 import 'admin_guard.dart';
 
@@ -92,7 +93,7 @@ class _AdminDeviceDetailScreenState extends State<AdminDeviceDetailScreen> {
   }
 
   List<String> _capabilityLabels(PhysicalDevice device) {
-    final c = device.capabilities;
+    final c = DeviceCapabilityResolver.resolveCapabilities(device.deviceType);
     return <String>[
       if (c.relayControl) 'Relay Control',
       if (c.electricityMonitoring) 'Electricity Monitoring',
@@ -236,18 +237,30 @@ class _AdminDeviceDetailScreenState extends State<AdminDeviceDetailScreen> {
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
                           const SizedBox(height: 8),
-                          ...device.orderedGangSpecs.map(
-                            (spec) => ListTile(
+                          ...device.orderedGangSpecs.map((spec) {
+                            final hasRelay =
+                                DeviceCapabilityResolver.supportsRelayControl(
+                                  device.deviceType,
+                                  gangHasRelay: spec.hasRelay,
+                                );
+                            final hasMonitoring =
+                                DeviceCapabilityResolver.supportsEnergyMonitoring(
+                                  device.deviceType,
+                                  gangHasMonitoring: spec.hasMonitoring,
+                                );
+                            final sensorUid = spec.monitoringSerialNumber
+                                ?.trim();
+                            return ListTile(
                               dense: true,
                               contentPadding: EdgeInsets.zero,
                               title: Text(
                                 '${spec.gangId} (Gang ${spec.gangNumber})',
                               ),
                               subtitle: Text(
-                                'Relay: ${spec.hasRelay ? "Yes" : "No"} · Monitoring: ${spec.hasMonitoring ? "Yes (${spec.sensorType.wireValue})" : "No"}',
+                                'Sensor UID: ${(sensorUid != null && sensorUid.isNotEmpty) ? sensorUid : "—"} · Relay: ${hasRelay ? "Enabled" : "Disabled"} · Monitoring: ${hasMonitoring ? "Enabled" : "Disabled"}',
                               ),
-                            ),
-                          ),
+                            );
+                          }),
                         ],
                       ),
                     ),

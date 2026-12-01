@@ -345,6 +345,75 @@ void main() {
     final cols = await upgraded.db!.rawQuery('PRAGMA table_info(rooms);');
     expect(cols.any((c) => c['name'] == 'data_source'), isTrue);
 
+    final devCols = await upgraded.db!.rawQuery('PRAGMA table_info(devices);');
+    expect(devCols.any((c) => c['name'] == 'inventory_label'), isTrue);
+    final gangCols = await upgraded.db!.rawQuery('PRAGMA table_info(gangs);');
+    expect(
+      gangCols.any((c) => c['name'] == 'monitoring_serial_number'),
+      isTrue,
+    );
+
+    // Verify Device Title + per-gang Sensor UID persist through SQLite v4.
+    await upgradedDao.upsertPhysicalDevice(
+      const PhysicalDevice(
+        deviceId: 'SV-SKT2-V4TEST',
+        serialNumber: 'SN-V4-01',
+        deviceType: ScaleDeviceType.socket,
+        hardwareModel: 'ScaleVision 2G Socket',
+        hardwareVersion: '1.0',
+        inventoryLabel: 'Bedroom Smart Socket',
+        gangCount: 2,
+        claimStatus: DeviceClaimStatus.claimed,
+        ownerHouseId: 'house_mig',
+        capabilities: DeviceCapabilities(
+          relayControl: false,
+          electricityMonitoring: true,
+        ),
+        gangSpecs: <String, GangSpec>{
+          'gang_1': GangSpec(
+            gangId: 'gang_1',
+            gangNumber: 1,
+            hasRelay: false,
+            hasMonitoring: true,
+            sensorType: GangSensorType.pzem004t,
+            monitoringSerialNumber: 'PZEM-V4-001',
+          ),
+          'gang_2': GangSpec(
+            gangId: 'gang_2',
+            gangNumber: 2,
+            hasRelay: false,
+            hasMonitoring: true,
+            sensorType: GangSensorType.pzem004t,
+            monitoringSerialNumber: 'PZEM-V4-002',
+          ),
+        },
+      ),
+    );
+    final reloaded = await upgradedDao.getPhysicalDevice('SV-SKT2-V4TEST');
+    expect(reloaded?.inventoryLabel, 'Bedroom Smart Socket');
+    expect(
+      reloaded?.gangSpecs['gang_1']?.monitoringSerialNumber,
+      'PZEM-V4-001',
+    );
+    expect(
+      reloaded?.gangSpecs['gang_2']?.monitoringSerialNumber,
+      'PZEM-V4-002',
+    );
+
+    final hdCols = await upgraded.db!.rawQuery(
+      'PRAGMA table_info(household_devices);',
+    );
+    expect(hdCols.any((c) => c['name'] == 'voice_commands_enabled'), isTrue);
+
+    final tables = await upgraded.db!.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table';",
+    );
+    final tableNames = tables.map((r) => r['name'].toString()).toSet();
+    expect(
+      tableNames,
+      containsAll(<String>{'voice_command_logs', 'control_logs'}),
+    );
+
     await upgraded.close();
   });
 }

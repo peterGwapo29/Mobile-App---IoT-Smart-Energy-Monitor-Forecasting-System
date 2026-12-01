@@ -5,10 +5,13 @@ import 'package:firebase_core/firebase_core.dart';
 import '../data/local_device_dao.dart';
 import '../models/gang_model.dart';
 import '../models/household_device_model.dart';
+import '../models/relay_command_model.dart';
 import '../models/room_model.dart';
 import '../models/sync_queue_item.dart';
 import 'connectivity_service.dart';
 import 'device_registry_service.dart';
+import 'relay_control_service.dart';
+import 'relay_routing_adapter.dart';
 import 'room_service.dart';
 
 /// Processes offline-queued changes when connectivity is available, prevents
@@ -20,12 +23,14 @@ class SyncManager {
     required DeviceRegistryService registryService,
     required RoomService roomService,
     required this.firebaseEnabled,
+    RelayControlService? relayService,
     this.maxRetries = 5,
     Future<void> Function(SyncQueueItem item)? remoteExecutorOverride,
   }) : _dao = dao,
        _connectivity = connectivity,
        _registryService = registryService,
        _roomService = roomService,
+       _relayService = relayService,
        _remoteExecutorOverride = remoteExecutorOverride {
     _currentStatus = SyncStatusSnapshot(
       state: firebaseEnabled ? AppSyncState.online : AppSyncState.demoMode,
@@ -41,6 +46,7 @@ class SyncManager {
   final ConnectivityService _connectivity;
   final DeviceRegistryService _registryService;
   final RoomService _roomService;
+  final RelayControlService? _relayService;
   final bool firebaseEnabled;
   final int maxRetries;
   final Future<void> Function(SyncQueueItem item)? _remoteExecutorOverride;
@@ -287,10 +293,48 @@ class SyncManager {
           syncedAt: DateTime.now().millisecondsSinceEpoch,
           dataSource: 'firebase_synced',
         );
+      case SyncOperationType.relayCommand:
+        final relayService = _relayService;
+        if (relayService == null) {
+          throw StateError(
+            'RelayControlService is not configured on SyncManager.',
+          );
+        }
+        final queuedCmd = RelayCommand.fromMap(item.payload);
+        final views = await _dao.getHouseholdDevices(item.householdId);
+        RegisteredDeviceView? targetView;
+        for (final view in views) {
+          if (view.deviceId == queuedCmd.deviceId) {
+            targetView = view;
+            break;
+          }
+        }
+        final validated = RelayRoutingAdapter.resolveAndValidateCommand(
+          householdId: item.householdId,
+          view: targetView,
+          gangId: queuedCmd.gangId,
+          desiredState: queuedCmd.desiredState,
+          legacyPathOverride: queuedCmd.isLegacyRoute
+              ? queuedCmd.resolvedPath
+              : null,
+          origin: RelayCommandOrigin.syncReplay,
+          timestampMs: queuedCmd.timestampMs,
+          commandId: queuedCmd.commandId,
+        );
+        await relayService.executeCommand(validated);
+        await _dao.updateLocalGangRelayCmd(
+          deviceId: validated.deviceId,
+          gangId: validated.gangId,
+          relayCmd: validated.desiredState,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
     }
   }
 
   bool _isPermanentError(Object error) {
+    if (error is RelayRoutingException) {
+      return error.isPermanentValidationError;
+    }
     if (error is ArgumentError || error is FormatException) return true;
     if (error is FirebaseException) {
       final code = error.code.toLowerCase();

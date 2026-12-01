@@ -23,6 +23,7 @@ import 'services/qr_label_exporter.dart';
 import 'services/relay_control_service.dart';
 import 'services/room_service.dart';
 import 'services/sync_manager.dart';
+import 'services/voice_speech_service.dart';
 import 'theme/scale_theme.dart';
 
 Future<void> main() async {
@@ -108,6 +109,7 @@ class ScaleVisionApp extends StatelessWidget {
               connectivity: context.read<ConnectivityService>(),
               registryService: context.read<DeviceRegistryService>(),
               roomService: context.read<RoomService>(),
+              relayService: context.read<RelayControlService>(),
               firebaseEnabled: firebaseEnabled,
             );
             unawaited(manager.initialize());
@@ -122,6 +124,7 @@ class ScaleVisionApp extends StatelessWidget {
             roomService: context.read<RoomService>(),
             connectivity: context.read<ConnectivityService>(),
             syncManager: context.read<SyncManager>(),
+            relayService: context.read<RelayControlService>(),
             firebaseEnabled: firebaseEnabled,
           ),
         ),
@@ -146,6 +149,10 @@ class ScaleVisionApp extends StatelessWidget {
         ),
         Provider(
           create: (_) => AdminAuthService(firebaseEnabled: firebaseEnabled),
+        ),
+        Provider(
+          create: (_) => VoiceSpeechService(),
+          dispose: (_, service) => service.dispose(),
         ),
         Provider(create: (_) => QrLabelExporter()),
         Provider(

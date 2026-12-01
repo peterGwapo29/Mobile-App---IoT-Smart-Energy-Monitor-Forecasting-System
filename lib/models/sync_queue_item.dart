@@ -14,7 +14,8 @@ enum SyncOperationType {
   roomUpsert,
   roomDelete,
   householdDeviceUpdate,
-  gangConfigUpdate;
+  gangConfigUpdate,
+  relayCommand;
 
   static SyncOperationType fromString(String raw) {
     switch (raw.trim()) {
@@ -26,6 +27,8 @@ enum SyncOperationType {
         return SyncOperationType.householdDeviceUpdate;
       case 'gang_config_update':
         return SyncOperationType.gangConfigUpdate;
+      case 'relay_command':
+        return SyncOperationType.relayCommand;
       default:
         throw ArgumentError('Unsupported sync operation type: $raw');
     }
@@ -41,6 +44,8 @@ enum SyncOperationType {
         return 'household_device_update';
       case SyncOperationType.gangConfigUpdate:
         return 'gang_config_update';
+      case SyncOperationType.relayCommand:
+        return 'relay_command';
     }
   }
 }

@@ -12,7 +12,7 @@ class LocalDatabase {
        _databasePathOverride = databasePathOverride;
 
   static const String databaseFileName = 'scalevision_local.db';
-  static const int kSchemaVersion = 3;
+  static const int kSchemaVersion = 5;
 
   final DatabaseFactory? _databaseFactoryOverride;
   final String? _databasePathOverride;
@@ -52,6 +52,12 @@ class LocalDatabase {
             if (version >= 3) {
               await _migrateV2ToV3(db);
             }
+            if (version >= 4) {
+              await _migrateV3ToV4(db);
+            }
+            if (version >= 5) {
+              await _migrateV4ToV5(db);
+            }
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < 2 && newVersion >= 2) {
@@ -59,6 +65,12 @@ class LocalDatabase {
             }
             if (oldVersion < 3 && newVersion >= 3) {
               await _migrateV2ToV3(db);
+            }
+            if (oldVersion < 4 && newVersion >= 4) {
+              await _migrateV3ToV4(db);
+            }
+            if (oldVersion < 5 && newVersion >= 5) {
+              await _migrateV4ToV5(db);
             }
           },
         ),
@@ -250,6 +262,66 @@ class LocalDatabase {
     ''');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_pending_reg_household ON pending_registrations(household_id, status);',
+    );
+  }
+
+  /// Non-destructive migration from v3 to v4 adding device title and
+  /// per-gang monitoring sensor UID persistence.
+  static Future<void> _migrateV3ToV4(Database db) async {
+    final devCols = await db.rawQuery('PRAGMA table_info(devices);');
+    if (!devCols.any((c) => c['name'] == 'inventory_label')) {
+      await db.execute('ALTER TABLE devices ADD COLUMN inventory_label TEXT;');
+    }
+
+    final gangCols = await db.rawQuery('PRAGMA table_info(gangs);');
+    if (!gangCols.any((c) => c['name'] == 'monitoring_serial_number')) {
+      await db.execute(
+        'ALTER TABLE gangs ADD COLUMN monitoring_serial_number TEXT;',
+      );
+    }
+  }
+
+  /// Non-destructive migration from v4 to v5 adding voice command setting
+  /// persistence and `voice_command_logs` / `control_logs` tables.
+  static Future<void> _migrateV4ToV5(Database db) async {
+    final hdCols = await db.rawQuery('PRAGMA table_info(household_devices);');
+    if (!hdCols.any((c) => c['name'] == 'voice_commands_enabled')) {
+      await db.execute(
+        'ALTER TABLE household_devices ADD COLUMN voice_commands_enabled INTEGER NOT NULL DEFAULT 0;',
+      );
+    }
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_command_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        recognized_text TEXT NOT NULL,
+        interpreted_action TEXT,
+        processing_status TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_voice_logs_user_created ON voice_command_logs(user_id, created_at DESC);',
+    );
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS control_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id TEXT NOT NULL,
+        outlet_gang_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        voice_command_id INTEGER,
+        command TEXT NOT NULL,
+        command_source TEXT NOT NULL,
+        execution_status TEXT NOT NULL,
+        executed_at INTEGER NOT NULL,
+        FOREIGN KEY (voice_command_id) REFERENCES voice_command_logs(id) ON DELETE SET NULL
+      );
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_control_logs_device_executed ON control_logs(device_id, executed_at DESC);',
     );
   }
 

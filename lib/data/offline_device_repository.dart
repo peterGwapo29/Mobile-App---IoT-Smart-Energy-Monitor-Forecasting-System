@@ -4,11 +4,14 @@ import '../models/household_device_model.dart';
 import '../models/pending_registration_model.dart';
 import '../models/physical_device_model.dart';
 import '../models/qr_payload_model.dart';
+import '../models/relay_command_model.dart';
 import '../models/room_model.dart';
 import '../models/sync_queue_item.dart';
+import '../models/voice_command_models.dart';
 import '../services/claim_token_hasher.dart';
 import '../services/connectivity_service.dart';
 import '../services/device_registry_service.dart';
+import '../services/relay_control_service.dart';
 import '../services/room_service.dart';
 import '../services/sync_manager.dart';
 import 'local_device_dao.dart';
@@ -24,46 +27,65 @@ class OfflineDeviceRepository {
     required ConnectivityService connectivity,
     required SyncManager syncManager,
     required this.firebaseEnabled,
+    RelayControlService? relayService,
     Stream<List<RoomModel>> Function(String houseId)? watchRoomsRemoteOverride,
     Stream<Map<String, HouseholdDevice>> Function(String houseId)?
     watchHouseholdDevicesRemoteOverride,
+    Stream<PhysicalDevice?> Function(String deviceId)?
+    watchPhysicalDeviceRemoteOverride,
+    Stream<DeviceRuntime> Function(String deviceId)?
+    watchDeviceRuntimeRemoteOverride,
     Future<void> Function(String houseId, RoomModel room)?
     upsertRoomRemoteOverride,
     Future<void> Function(String houseId, String roomId)?
     deleteRoomRemoteOverride,
     Future<void> Function(String houseId, HouseholdDevice assignment)?
     updateDeviceRemoteOverride,
+    Future<void> Function(RelayCommand command)? executeRelayRemoteOverride,
   }) : _dao = dao,
        _registryService = registryService,
        _roomService = roomService,
        _connectivity = connectivity,
        _syncManager = syncManager,
+       _relayService = relayService,
        _watchRoomsRemoteOverride = watchRoomsRemoteOverride,
        _watchHouseholdDevicesRemoteOverride =
            watchHouseholdDevicesRemoteOverride,
+       _watchPhysicalDeviceRemoteOverride = watchPhysicalDeviceRemoteOverride,
+       _watchDeviceRuntimeRemoteOverride = watchDeviceRuntimeRemoteOverride,
        _upsertRoomRemoteOverride = upsertRoomRemoteOverride,
        _deleteRoomRemoteOverride = deleteRoomRemoteOverride,
-       _updateDeviceRemoteOverride = updateDeviceRemoteOverride;
+       _updateDeviceRemoteOverride = updateDeviceRemoteOverride,
+       _executeRelayRemoteOverride = executeRelayRemoteOverride;
 
   final LocalDeviceDao _dao;
   final DeviceRegistryService _registryService;
   final RoomService _roomService;
   final ConnectivityService _connectivity;
   final SyncManager _syncManager;
+  final RelayControlService? _relayService;
   final bool firebaseEnabled;
 
   final Stream<List<RoomModel>> Function(String houseId)?
   _watchRoomsRemoteOverride;
   final Stream<Map<String, HouseholdDevice>> Function(String houseId)?
   _watchHouseholdDevicesRemoteOverride;
+  final Stream<PhysicalDevice?> Function(String deviceId)?
+  _watchPhysicalDeviceRemoteOverride;
+  final Stream<DeviceRuntime> Function(String deviceId)?
+  _watchDeviceRuntimeRemoteOverride;
   final Future<void> Function(String houseId, RoomModel room)?
   _upsertRoomRemoteOverride;
   final Future<void> Function(String houseId, String roomId)?
   _deleteRoomRemoteOverride;
   final Future<void> Function(String houseId, HouseholdDevice assignment)?
   _updateDeviceRemoteOverride;
+  final Future<void> Function(RelayCommand command)?
+  _executeRelayRemoteOverride;
 
   bool get isNetworkOnline => _connectivity.isNetworkOnline;
+  Stream<SyncStatusSnapshot> get syncStatusStream => _syncManager.statusStream;
+  SyncStatusSnapshot get currentSyncStatus => _syncManager.currentStatus;
 
   // ---------------------------------------------------------------------------
   // Cache hydration helpers
@@ -278,12 +300,13 @@ class OfflineDeviceRepository {
   }
 
   Stream<PhysicalDevice?> watchPhysicalDevice(String deviceId) {
-    if (!firebaseEnabled) {
+    if (!firebaseEnabled && _watchPhysicalDeviceRemoteOverride == null) {
       return _registryService.watchPhysicalDevice(deviceId);
     }
-    return _registryService.watchPhysicalDevice(deviceId).asyncMap((
-      device,
-    ) async {
+    final remote = _watchPhysicalDeviceRemoteOverride != null
+        ? _watchPhysicalDeviceRemoteOverride(deviceId)
+        : _registryService.watchPhysicalDevice(deviceId);
+    return remote.asyncMap((device) async {
       if (device != null) {
         await cachePhysicalDevice(device);
       }
@@ -292,12 +315,13 @@ class OfflineDeviceRepository {
   }
 
   Stream<DeviceRuntime> watchDeviceRuntime(String deviceId) {
-    if (!firebaseEnabled) {
+    if (!firebaseEnabled && _watchDeviceRuntimeRemoteOverride == null) {
       return _registryService.watchDeviceRuntime(deviceId);
     }
-    return _registryService.watchDeviceRuntime(deviceId).asyncMap((
-      runtime,
-    ) async {
+    final remote = _watchDeviceRuntimeRemoteOverride != null
+        ? _watchDeviceRuntimeRemoteOverride(deviceId)
+        : _registryService.watchDeviceRuntime(deviceId);
+    return remote.asyncMap((runtime) async {
       await cacheDeviceRuntime(runtime);
       return runtime;
     });
@@ -642,5 +666,160 @@ class OfflineDeviceRepository {
       await _dao.deleteHouseholdDevice(houseId, deviceId);
       _syncManager.recordRemoteSuccess();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Offline-first Relay Command Execution & Queueing
+  // ---------------------------------------------------------------------------
+
+  Future<bool> sendRelayCommand({required RelayCommand command}) async {
+    if (!firebaseEnabled) {
+      final relay = _relayService;
+      if (_executeRelayRemoteOverride != null) {
+        await _executeRelayRemoteOverride(command);
+      } else if (relay != null) {
+        await relay.executeCommand(command);
+      } else {
+        throw StateError(
+          'RelayControlService is not configured on OfflineDeviceRepository.',
+        );
+      }
+      return false;
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_connectivity.isNetworkOnline) {
+      try {
+        if (_executeRelayRemoteOverride != null) {
+          await _executeRelayRemoteOverride(command);
+        } else if (_relayService != null) {
+          await _relayService.executeCommand(command);
+        } else {
+          throw StateError(
+            'RelayControlService is not configured on OfflineDeviceRepository.',
+          );
+        }
+        await _dao.updateLocalGangRelayCmd(
+          deviceId: command.deviceId,
+          gangId: command.gangId,
+          relayCmd: command.desiredState,
+          updatedAt: now,
+        );
+        _syncManager.recordRemoteSuccess();
+        return false;
+      } on RelayRoutingException catch (e) {
+        _syncManager.recordRemoteFailure(e.message);
+        rethrow;
+      } catch (e) {
+        _syncManager.recordRemoteFailure(e.toString());
+        throw RelayRoutingException(
+          RelayRoutingErrorCode.networkError,
+          'Failed to execute relay command: $e',
+        );
+      }
+    }
+
+    await _dao.updateLocalGangRelayCmd(
+      deviceId: command.deviceId,
+      gangId: command.gangId,
+      relayCmd: command.desiredState,
+      updatedAt: now,
+    );
+    await _dao.enqueueOrCoalesce(
+      SyncQueueItem(
+        operationType: SyncOperationType.relayCommand,
+        entityType: 'relay_command',
+        entityId: '${command.deviceId}:${command.gangId}',
+        householdId: command.householdId,
+        payload: command.toMap(),
+        createdAt: now,
+        updatedAt: now,
+        idempotencyKey:
+            'relay_cmd:${command.householdId}:${command.deviceId}:${command.gangId}',
+      ),
+    );
+    await _syncManager.refreshStatus(origin: DataOrigin.localCache);
+    return true;
+  }
+
+  Future<List<SyncQueueItem>> loadPendingRelayCommands(String houseId) {
+    if (!firebaseEnabled) {
+      return Future<List<SyncQueueItem>>.value(<SyncQueueItem>[]);
+    }
+    return _dao.getPendingRelayCommands(houseId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Voice Command & Control History Persistence (SQLite + Best-Effort RTDB)
+  // ---------------------------------------------------------------------------
+
+  Future<int?> recordVoiceCommandLog(
+    String houseId,
+    VoiceCommandLogEntry entry,
+  ) async {
+    final insertedId = await _dao.insertVoiceCommandLog(entry);
+    final withId = insertedId != null
+        ? VoiceCommandLogEntry(
+            id: insertedId,
+            userId: entry.userId,
+            deviceId: entry.deviceId,
+            recognizedText: entry.recognizedText,
+            interpretedAction: entry.interpretedAction,
+            processingStatus: entry.processingStatus,
+            createdAt: entry.createdAt,
+          )
+        : entry;
+    if (firebaseEnabled && _connectivity.isNetworkOnline) {
+      try {
+        await _registryService.recordVoiceCommandLog(houseId, withId);
+      } catch (_) {
+        // Best-effort remote log mirror; SQLite remains authoritative offline.
+      }
+    }
+    return insertedId;
+  }
+
+  Future<void> recordControlLog(String houseId, ControlLogEntry entry) async {
+    final insertedId = await _dao.insertControlLog(entry);
+    final withId = insertedId != null
+        ? ControlLogEntry(
+            id: insertedId,
+            deviceId: entry.deviceId,
+            outletGangId: entry.outletGangId,
+            userId: entry.userId,
+            voiceCommandId: entry.voiceCommandId,
+            command: entry.command,
+            commandSource: entry.commandSource,
+            executionStatus: entry.executionStatus,
+            executedAt: entry.executedAt,
+          )
+        : entry;
+    if (firebaseEnabled && _connectivity.isNetworkOnline) {
+      try {
+        await _registryService.recordControlLog(houseId, withId);
+      } catch (_) {
+        // Best-effort remote log mirror; never blocks relay control.
+      }
+    }
+  }
+
+  Future<List<VoiceCommandLogEntry>> loadVoiceCommandLogs(
+    String userId, {
+    String? deviceId,
+    int limit = 50,
+  }) {
+    return _dao.getVoiceCommandLogs(userId, deviceId: deviceId, limit: limit);
+  }
+
+  Future<List<ControlLogEntry>> loadControlLogs({
+    String? userId,
+    String? deviceId,
+    int limit = 50,
+  }) {
+    return _dao.getControlLogs(
+      userId: userId,
+      deviceId: deviceId,
+      limit: limit,
+    );
   }
 }

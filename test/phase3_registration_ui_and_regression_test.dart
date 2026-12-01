@@ -76,7 +76,8 @@ void main() {
           find.textContaining(lookup.physicalDevice.safeDisplayId),
           findsOneWidget,
         );
-        expect(find.text('Relay Control'), findsOneWidget);
+        expect(find.text('Relay Control'), findsNothing);
+        expect(find.text('Energy Monitoring'), findsOneWidget);
         expect(find.text('Power Factor'), findsOneWidget);
 
         // Clear device name to verify required-name validation.

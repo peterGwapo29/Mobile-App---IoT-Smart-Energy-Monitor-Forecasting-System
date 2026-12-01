@@ -220,7 +220,7 @@ void main() {
     );
 
     testWidgets(
-      'AdminCreateDeviceScreen validates, provisions via preset, and displays AdminQrLabelScreen without plaintext token text',
+      'AdminCreateDeviceScreen validates, provisions via simplified form, and displays AdminQrLabelScreen without plaintext token text',
       (WidgetTester tester) async {
         final harness = await createAdminHarness(isAdmin: true);
 
@@ -232,12 +232,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Tap preset chip for 2-Gang PZEM Socket
-        await tester.tap(find.text('2-Gang PZEM Socket'));
-        await tester.pumpAndSettle();
-
-        // Submitting without serial triggers validation error.
-        final submitButton = find.text('Provision & Generate QR');
+        // Submitting empty form triggers validation errors.
+        final submitButton = find.byKey(
+          const ValueKey('provision_submit_button'),
+        );
         await tester.scrollUntilVisible(
           submitButton,
           200,
@@ -245,16 +243,29 @@ void main() {
         );
         await tester.tap(submitButton);
         await tester.pumpAndSettle();
-        expect(find.text('Serial number is required.'), findsOneWidget);
-
-        // Scroll back up to enter serial number and submit.
-        final serialField = find.widgetWithText(TextFormField, 'Serial Number');
-        await tester.scrollUntilVisible(
-          serialField,
-          -200,
-          scrollable: find.byType(Scrollable).first,
+        expect(
+          find.text('Serial number / Device UID is required.'),
+          findsOneWidget,
         );
-        await tester.enterText(serialField, 'SN-UI-TEST-01');
+
+        // Fill simplified form fields and submit.
+        await tester.enterText(
+          find.byKey(const ValueKey('provision_device_title')),
+          'Kitchen Socket UI',
+        );
+        await tester.tap(find.byKey(const ValueKey('provision_device_type')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Socket').last);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('provision_serial_number')),
+          'SN-UI-TEST-01',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('gang_sensor_uid_1')),
+          'PZEM-UI-001',
+        );
         await tester.pumpAndSettle();
 
         await tester.scrollUntilVisible(

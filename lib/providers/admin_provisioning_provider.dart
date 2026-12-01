@@ -32,9 +32,15 @@ class AdminProvisioningProvider extends ChangeNotifier {
   String _searchQuery = '';
   ScaleDeviceType? _typeFilter;
   DeviceClaimStatus? _statusFilter;
+  final Map<String, ProvisionedDeviceResult> _sessionQrByDeviceId =
+      <String, ProvisionedDeviceResult>{};
 
   bool get isAdmin => _isAdmin;
   bool get isCheckingAdmin => _isCheckingAdmin;
+  bool get isFirebaseEnabled => _adminAuth.firebaseEnabled;
+  bool get isDebugMockAllowed => _adminAuth.isDebugMockAllowed;
+  bool get isDebugMockSession => _adminAuth.isDebugMockSession;
+  bool get isPersistingToFirebase => _provisioning.isUsingFirebaseBackend;
   bool get isLoading => _isLoading;
   String? get error => _error;
   List<PhysicalDevice> get devices =>
@@ -42,6 +48,9 @@ class AdminProvisioningProvider extends ChangeNotifier {
   String get searchQuery => _searchQuery;
   ScaleDeviceType? get typeFilter => _typeFilter;
   DeviceClaimStatus? get statusFilter => _statusFilter;
+
+  ProvisionedDeviceResult? sessionQrFor(String deviceId) =>
+      _sessionQrByDeviceId[deviceId];
 
   List<PhysicalDevice> get filteredDevices {
     final q = _searchQuery.trim().toLowerCase();
@@ -116,18 +125,63 @@ class AdminProvisioningProvider extends ChangeNotifier {
     }
   }
 
+  Future<bool> loginFirebaseAdmin({
+    required String email,
+    required String password,
+  }) async {
+    _error = null;
+    try {
+      await _adminAuth.signInFirebaseAdmin(email: email, password: password);
+      _isAdmin = true;
+      await loadInventory();
+      return true;
+    } on AdminAuthException catch (e) {
+      _isAdmin = false;
+      _error = e.message;
+      notifyListeners();
+      return false;
+    } catch (_) {
+      _isAdmin = false;
+      _error = 'Failed to sign in as Firebase administrator. Please try again.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> loginDebugAdmin({
+    required String email,
+    required String password,
+  }) async {
+    _error = null;
+    final ok = _adminAuth.signInDebugAdmin(email: email, password: password);
+    if (!ok) {
+      _isAdmin = false;
+      notifyListeners();
+      return false;
+    }
+    _isAdmin = true;
+    await loadInventory();
+    return true;
+  }
+
+  Future<void> logoutAdmin() async {
+    await _adminAuth.signOutAdmin();
+    clearSession();
+  }
+
   Future<ProvisionedDeviceResult> provisionDevice({
     String? customDeviceId,
     required String inventoryLabel,
     required ScaleDeviceType deviceType,
-    required String hardwareModel,
+    String? hardwareModel,
     String hardwareVersion = '1.0',
     required String serialNumber,
     required int gangCount,
     String? firmwareVersion,
     String? hardwareNotes,
-    required DeviceCapabilities capabilities,
+    DeviceCapabilities? capabilities,
     required Map<String, GangSpec> gangSpecs,
+    bool requireSensorUids = false,
   }) async {
     final result = await _provisioning.provisionDevice(
       customDeviceId: customDeviceId,
@@ -141,10 +195,63 @@ class AdminProvisioningProvider extends ChangeNotifier {
       hardwareNotes: hardwareNotes,
       capabilities: capabilities,
       gangSpecs: gangSpecs,
+      requireSensorUids: requireSensorUids,
     );
+    _sessionQrByDeviceId[result.device.deviceId] = result;
     _devices = <PhysicalDevice>[result.device, ..._devices];
     notifyListeners();
     return result;
+  }
+
+  Future<PhysicalDevice> editDevice({
+    required PhysicalDevice existing,
+    required String inventoryLabel,
+    required ScaleDeviceType deviceType,
+    String? hardwareModel,
+    String hardwareVersion = '1.0',
+    required String serialNumber,
+    required int gangCount,
+    String? firmwareVersion,
+    String? hardwareNotes,
+    DeviceCapabilities? capabilities,
+    required Map<String, GangSpec> gangSpecs,
+    bool requireSensorUids = false,
+  }) async {
+    final updated = await _provisioning.updateProvisionedDevice(
+      existing: existing,
+      inventoryLabel: inventoryLabel,
+      deviceType: deviceType,
+      hardwareModel: hardwareModel,
+      hardwareVersion: hardwareVersion,
+      serialNumber: serialNumber,
+      gangCount: gangCount,
+      firmwareVersion: firmwareVersion,
+      hardwareNotes: hardwareNotes,
+      capabilities: capabilities,
+      gangSpecs: gangSpecs,
+      requireSensorUids: requireSensorUids,
+    );
+    _devices = _devices
+        .map((d) => d.deviceId == updated.deviceId ? updated : d)
+        .toList();
+    final cachedQr = _sessionQrByDeviceId[updated.deviceId];
+    if (cachedQr != null) {
+      _sessionQrByDeviceId[updated.deviceId] = ProvisionedDeviceResult(
+        device: updated,
+        claimQrUri: cachedQr.claimQrUri,
+        provisionedAt: cachedQr.provisionedAt,
+        persistedToFirebase: cachedQr.persistedToFirebase,
+      );
+    }
+    notifyListeners();
+    return updated;
+  }
+
+  Future<void> deleteDevice(PhysicalDevice device) async {
+    await _provisioning.deleteProvisionedDevice(device);
+    _devices = _devices.where((d) => d.deviceId != device.deviceId).toList();
+    _sessionQrByDeviceId.remove(device.deviceId);
+    notifyListeners();
   }
 
   Future<PhysicalDevice> disableDevice(PhysicalDevice device) =>
@@ -167,6 +274,19 @@ class AdminProvisioningProvider extends ChangeNotifier {
     _devices = _devices
         .map((d) => d.deviceId == updated.deviceId ? updated : d)
         .toList();
+    final cachedQr = _sessionQrByDeviceId[updated.deviceId];
+    if (cachedQr != null) {
+      if (targetStatus == DeviceClaimStatus.revoked) {
+        _sessionQrByDeviceId.remove(updated.deviceId);
+      } else {
+        _sessionQrByDeviceId[updated.deviceId] = ProvisionedDeviceResult(
+          device: updated,
+          claimQrUri: cachedQr.claimQrUri,
+          provisionedAt: cachedQr.provisionedAt,
+          persistedToFirebase: cachedQr.persistedToFirebase,
+        );
+      }
+    }
     notifyListeners();
     return updated;
   }
@@ -198,6 +318,7 @@ class AdminProvisioningProvider extends ChangeNotifier {
     _isLoading = false;
     _error = null;
     _devices = <PhysicalDevice>[];
+    _sessionQrByDeviceId.clear();
     _searchQuery = '';
     _typeFilter = null;
     _statusFilter = null;

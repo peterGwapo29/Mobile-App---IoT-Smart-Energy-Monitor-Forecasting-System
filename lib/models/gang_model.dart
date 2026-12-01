@@ -48,6 +48,11 @@ class GangSpec {
     required this.hasMonitoring,
     this.sensorType = GangSensorType.none,
     this.sensorChannel,
+    this.gangName,
+    this.monitoringModel,
+    this.monitoringSerialNumber,
+    this.communicationProtocol,
+    this.ctRatedCurrent,
   });
 
   final String gangId;
@@ -56,26 +61,81 @@ class GangSpec {
   final bool hasMonitoring;
   final GangSensorType sensorType;
   final String? sensorChannel;
+  final String? gangName;
+  final String? monitoringModel;
+  final String? monitoringSerialNumber;
+  final String? communicationProtocol;
+  final double? ctRatedCurrent;
 
   factory GangSpec.fromMap(String gangId, Map<dynamic, dynamic> map) {
+    final ctRaw = map['ctRatedCurrent'];
+    String? optStr(String key) {
+      final raw = map[key]?.toString().trim();
+      return (raw == null || raw.isEmpty) ? null : raw;
+    }
+
     return GangSpec(
       gangId: gangId,
       gangNumber: ((map['gangNumber'] ?? 0) as num).toInt(),
       hasRelay: map['hasRelay'] == true,
       hasMonitoring: map['hasMonitoring'] == true,
       sensorType: GangSensorType.fromString(map['sensorType']?.toString()),
-      sensorChannel: map['sensorChannel']?.toString(),
+      sensorChannel: optStr('sensorChannel'),
+      gangName: optStr('gangName'),
+      monitoringModel: optStr('monitoringModel'),
+      monitoringSerialNumber: optStr('monitoringSerialNumber'),
+      communicationProtocol: optStr('communicationProtocol'),
+      ctRatedCurrent: ctRaw is num
+          ? ctRaw.toDouble()
+          : double.tryParse(ctRaw?.toString() ?? ''),
     );
   }
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'gangNumber': gangNumber,
-        'hasRelay': hasRelay,
-        'hasMonitoring': hasMonitoring,
-        'sensorType': sensorType.wireValue,
-        if (sensorChannel != null && sensorChannel!.isNotEmpty)
-          'sensorChannel': sensorChannel,
-      };
+    'gangNumber': gangNumber,
+    'hasRelay': hasRelay,
+    'hasMonitoring': hasMonitoring,
+    'sensorType': sensorType.wireValue,
+    if (sensorChannel != null && sensorChannel!.isNotEmpty)
+      'sensorChannel': sensorChannel,
+    if (gangName != null && gangName!.isNotEmpty) 'gangName': gangName,
+    if (monitoringModel != null && monitoringModel!.isNotEmpty)
+      'monitoringModel': monitoringModel,
+    if (monitoringSerialNumber != null && monitoringSerialNumber!.isNotEmpty)
+      'monitoringSerialNumber': monitoringSerialNumber,
+    if (communicationProtocol != null && communicationProtocol!.isNotEmpty)
+      'communicationProtocol': communicationProtocol,
+    if (ctRatedCurrent != null) 'ctRatedCurrent': ctRatedCurrent,
+  };
+
+  GangSpec copyWith({
+    int? gangNumber,
+    bool? hasRelay,
+    bool? hasMonitoring,
+    GangSensorType? sensorType,
+    String? sensorChannel,
+    String? gangName,
+    String? monitoringModel,
+    String? monitoringSerialNumber,
+    String? communicationProtocol,
+    double? ctRatedCurrent,
+  }) {
+    return GangSpec(
+      gangId: gangId,
+      gangNumber: gangNumber ?? this.gangNumber,
+      hasRelay: hasRelay ?? this.hasRelay,
+      hasMonitoring: hasMonitoring ?? this.hasMonitoring,
+      sensorType: sensorType ?? this.sensorType,
+      sensorChannel: sensorChannel ?? this.sensorChannel,
+      gangName: gangName ?? this.gangName,
+      monitoringModel: monitoringModel ?? this.monitoringModel,
+      monitoringSerialNumber:
+          monitoringSerialNumber ?? this.monitoringSerialNumber,
+      communicationProtocol:
+          communicationProtocol ?? this.communicationProtocol,
+      ctRatedCurrent: ctRatedCurrent ?? this.ctRatedCurrent,
+    );
+  }
 }
 
 /// Household-owned configuration for a single gang from
@@ -113,25 +173,23 @@ class GangConfig {
       roomLabel: map['roomLabel']?.toString(),
       applianceType: map['applianceType']?.toString(),
       legacyRelayPath: map['legacyRelayPath']?.toString(),
-      alertThresholdWatts:
-          thresholdRaw is num ? thresholdRaw.toDouble() : null,
+      alertThresholdWatts: thresholdRaw is num ? thresholdRaw.toDouble() : null,
       isHidden: map['isHidden'] == true,
       sortOrder: sortRaw is num ? sortRaw.toInt() : null,
     );
   }
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'customName': customName,
-        if (roomLabel != null && roomLabel!.isNotEmpty) 'roomLabel': roomLabel,
-        if (applianceType != null && applianceType!.isNotEmpty)
-          'applianceType': applianceType,
-        if (legacyRelayPath != null && legacyRelayPath!.isNotEmpty)
-          'legacyRelayPath': legacyRelayPath,
-        if (alertThresholdWatts != null)
-          'alertThresholdWatts': alertThresholdWatts,
-        if (isHidden) 'isHidden': isHidden,
-        if (sortOrder != null) 'sortOrder': sortOrder,
-      };
+    'customName': customName,
+    if (roomLabel != null && roomLabel!.isNotEmpty) 'roomLabel': roomLabel,
+    if (applianceType != null && applianceType!.isNotEmpty)
+      'applianceType': applianceType,
+    if (legacyRelayPath != null && legacyRelayPath!.isNotEmpty)
+      'legacyRelayPath': legacyRelayPath,
+    if (alertThresholdWatts != null) 'alertThresholdWatts': alertThresholdWatts,
+    if (isHidden) 'isHidden': isHidden,
+    if (sortOrder != null) 'sortOrder': sortOrder,
+  };
 
   GangConfig copyWith({
     String? customName,
@@ -209,7 +267,12 @@ class GangTelemetry {
     return GangTelemetry(
       voltage: readNum(const ['voltage', 'vrms']),
       current: readNum(const ['current', 'irms']),
-      powerWatts: readNum(const ['powerWatts', 'power_watts', 'watts', 'power']),
+      powerWatts: readNum(const [
+        'powerWatts',
+        'power_watts',
+        'watts',
+        'power',
+      ]),
       energyKwh: readNum(const ['energyKwh', 'energy_kwh', 'kwh', 'energy']),
       powerFactor: readOptNum(const ['powerFactor', 'power_factor', 'pf']),
       frequency: readOptNum(const ['frequency', 'hz']),
@@ -257,11 +320,7 @@ class GangRuntime {
 
 /// Combined read-only view merging physical spec, household config, and live runtime.
 class ResolvedGang {
-  const ResolvedGang({
-    required this.spec,
-    this.config,
-    this.runtime,
-  });
+  const ResolvedGang({required this.spec, this.config, this.runtime});
 
   final GangSpec spec;
   final GangConfig? config;

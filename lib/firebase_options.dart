@@ -51,10 +51,11 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyBNFKYJ7eIyvyJ7f6XsiYSilHBmKVINkDI',
-    appId: '1:13424591753:android:874c5427588fad0ab71758',
+    appId: '1:13424591753:android:077f97f890eb6e08b71758',
     messagingSenderId: '13424591753',
     projectId: 'electricity-monitoring-c177f',
-    databaseURL: 'https://electricity-monitoring-c177f-default-rtdb.firebaseio.com',
+    databaseURL:
+        'https://electricity-monitoring-c177f-default-rtdb.firebaseio.com',
     storageBucket: 'electricity-monitoring-c177f.firebasestorage.app',
   );
 
@@ -63,7 +64,8 @@ class DefaultFirebaseOptions {
     appId: '1:13424591753:ios:8501513d1dcd0cdfb71758',
     messagingSenderId: '13424591753',
     projectId: 'electricity-monitoring-c177f',
-    databaseURL: 'https://electricity-monitoring-c177f-default-rtdb.firebaseio.com',
+    databaseURL:
+        'https://electricity-monitoring-c177f-default-rtdb.firebaseio.com',
     storageBucket: 'electricity-monitoring-c177f.firebasestorage.app',
     iosBundleId: 'com.example.myapp',
   );

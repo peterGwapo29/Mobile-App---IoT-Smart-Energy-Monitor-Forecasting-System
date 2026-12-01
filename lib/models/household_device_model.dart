@@ -1,3 +1,4 @@
+import '../services/device_capability_resolver.dart';
 import 'gang_model.dart';
 import 'physical_device_model.dart';
 
@@ -8,6 +9,7 @@ class HouseholdDevice {
     required this.customName,
     this.roomId,
     required this.registeredAt,
+    this.voiceCommandsEnabled = false,
     this.gangs = const <String, GangConfig>{},
   });
 
@@ -15,6 +17,7 @@ class HouseholdDevice {
   final String customName;
   final String? roomId;
   final int registeredAt;
+  final bool voiceCommandsEnabled;
   final Map<String, GangConfig> gangs;
 
   factory HouseholdDevice.fromMap(String deviceId, Map<dynamic, dynamic> map) {
@@ -37,21 +40,24 @@ class HouseholdDevice {
       customName: (map['customName'] ?? deviceId).toString(),
       roomId: (roomRaw != null && roomRaw.isNotEmpty) ? roomRaw : null,
       registeredAt: ((map['registeredAt'] ?? 0) as num).toInt(),
+      voiceCommandsEnabled: map['voiceCommandsEnabled'] == true,
       gangs: gangs,
     );
   }
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'customName': customName,
-        if (roomId != null && roomId!.isNotEmpty) 'roomId': roomId,
-        'registeredAt': registeredAt,
-        'gangs': gangs.map((k, v) => MapEntry(k, v.toMap())),
-      };
+    'customName': customName,
+    if (roomId != null && roomId!.isNotEmpty) 'roomId': roomId,
+    'registeredAt': registeredAt,
+    'voiceCommandsEnabled': voiceCommandsEnabled,
+    'gangs': gangs.map((k, v) => MapEntry(k, v.toMap())),
+  };
 
   HouseholdDevice copyWith({
     String? customName,
     String? roomId,
     int? registeredAt,
+    bool? voiceCommandsEnabled,
     Map<String, GangConfig>? gangs,
   }) {
     return HouseholdDevice(
@@ -59,6 +65,7 @@ class HouseholdDevice {
       customName: customName ?? this.customName,
       roomId: roomId ?? this.roomId,
       registeredAt: registeredAt ?? this.registeredAt,
+      voiceCommandsEnabled: voiceCommandsEnabled ?? this.voiceCommandsEnabled,
       gangs: gangs ?? this.gangs,
     );
   }
@@ -81,12 +88,17 @@ class RegisteredDeviceView {
   String get displayName => assignment.customName.trim().isNotEmpty
       ? assignment.customName.trim()
       : (physical?.hardwareModel.isNotEmpty == true
-          ? physical!.hardwareModel
-          : deviceId);
+            ? physical!.hardwareModel
+            : deviceId);
   String? get roomId => assignment.roomId;
   bool get isOnline => runtime?.online ?? false;
   ScaleDeviceType get deviceType =>
       physical?.deviceType ?? ScaleDeviceType.unknown;
+  bool get isVoiceControlEnabled =>
+      DeviceCapabilityResolver.supportsVoiceCommands(
+        deviceType,
+        enabled: assignment.voiceCommandsEnabled,
+      );
 
   /// Resolves gangs in ascending physical order, merging registry specs,
   /// user gang config, and live runtime state.
@@ -110,8 +122,8 @@ class RegisteredDeviceView {
         spec: GangSpec(
           gangId: cfg.gangId,
           gangNumber: idx,
-          hasRelay: true,
-          hasMonitoring: false,
+          hasRelay: false,
+          hasMonitoring: true,
         ),
         config: cfg,
         runtime: runtime?.gangs[cfg.gangId],
@@ -119,13 +131,9 @@ class RegisteredDeviceView {
     }).toList();
   }
 
-  double get totalPowerWatts => gangs.fold(
-        0.0,
-        (sum, g) => sum + (g.telemetry?.powerWatts ?? 0.0),
-      );
+  double get totalPowerWatts =>
+      gangs.fold(0.0, (sum, g) => sum + (g.telemetry?.powerWatts ?? 0.0));
 
-  double get totalEnergyKwh => gangs.fold(
-        0.0,
-        (sum, g) => sum + (g.telemetry?.energyKwh ?? 0.0),
-      );
+  double get totalEnergyKwh =>
+      gangs.fold(0.0, (sum, g) => sum + (g.telemetry?.energyKwh ?? 0.0));
 }

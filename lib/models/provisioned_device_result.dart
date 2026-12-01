@@ -9,13 +9,15 @@ class ProvisionedDeviceResult {
     required this.device,
     required this.claimQrUri,
     required this.provisionedAt,
+    this.persistedToFirebase = true,
   });
 
   final PhysicalDevice device;
   final String claimQrUri;
   final DateTime provisionedAt;
+  final bool persistedToFirebase;
 
   @override
   String toString() =>
-      'ProvisionedDeviceResult(deviceId: ${device.deviceId}, model: ${device.hardwareModel}, claimQrUri: [REDACTED])';
+      'ProvisionedDeviceResult(deviceId: ${device.deviceId}, model: ${device.hardwareModel}, persistedToFirebase: $persistedToFirebase, claimQrUri: [REDACTED])';
 }
